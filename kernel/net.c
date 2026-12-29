@@ -33,10 +33,12 @@ static void wr32be(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (
 
 #define NET_IP(a,b,c,d) (((uint32_t)(a)<<24)|((uint32_t)(b)<<16)|((uint32_t)(c)<<8)|(uint32_t)(d))
 
-static const uint32_t CFG_IP   = NET_IP(10,0,2,15);
-static const uint32_t CFG_MASK = NET_IP(255,255,255,0);
-static const uint32_t CFG_GW   = NET_IP(10,0,2,2);
-static const uint32_t CFG_DNS  = NET_IP(10,0,2,3);
+/* Default QEMU usernet (SLIRP) settings. These are always set at net_init()
+ * so the IP is never 0.0.0.0. DHCP may override them. */
+static uint32_t CFG_IP   = NET_IP(10,0,2,15);
+static uint32_t CFG_MASK = NET_IP(255,255,255,0);
+static uint32_t CFG_GW   = NET_IP(10,0,2,2);
+static uint32_t CFG_DNS  = NET_IP(10,0,2,3);
 
 static uint8_t bcast_mac[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
 static uint8_t gw_mac[6] = {0x52,0x55,0x0A,0x00,0x02,0x02}; /* QEMU SLIRP gateway */
@@ -58,6 +60,16 @@ static int g_ping_reply_ttl = 0;
 static volatile int g_dns_got = 0;
 static uint16_t g_dns_wait_id = 0;
 static uint32_t g_dns_result_ip = 0;
+
+/* DHCP client (minimal) */
+static volatile int g_dhcp_got = 0;
+static uint8_t  g_dhcp_msg_type = 0;
+static uint32_t g_dhcp_xid = 0;
+static uint32_t g_dhcp_yiaddr = 0;
+static uint32_t g_dhcp_server = 0;
+static uint32_t g_dhcp_mask = 0;
+static uint32_t g_dhcp_gw = 0;
+static uint32_t g_dhcp_dns = 0;
 
 static uint16_t ip_checksum(const void *data, int len) {
     const uint8_t *p = (const uint8_t *)data;
@@ -191,6 +203,54 @@ static int ip_send(uint32_t dst_ip, uint8_t proto, const void *payload, int len)
     return eth_send(dst_mac, 0x0800, pkt, 20 + len);
 }
 
+static int udp_send_raw(uint32_t src_ip, uint16_t sport, uint32_t dst_ip, uint16_t dport,
+                        const uint8_t dst_mac[6], const void *payload, int len)
+{
+    uint8_t pkt[1500];
+    uint8_t udp[1500];
+    int ulen = 8 + len;
+    if (len < 0 || ulen > 1472) return -1;
+
+    wr16be(udp + 0, sport);
+    wr16be(udp + 2, dport);
+    wr16be(udp + 4, (uint16_t)ulen);
+    wr16be(udp + 6, 0);
+    memcpy(udp + 8, payload, (size_t)len);
+
+    /* UDP checksum with pseudo-header */
+    {
+        uint8_t pseudo[12];
+        uint32_t sum = 0;
+        const uint8_t *p;
+        int l;
+        uint16_t csum;
+        wr32be(pseudo + 0, src_ip);
+        wr32be(pseudo + 4, dst_ip);
+        pseudo[8] = 0; pseudo[9] = 17; wr16be(pseudo + 10, (uint16_t)ulen);
+        p = pseudo; l = 12;
+        while (l > 1) { sum += (uint16_t)(((uint16_t)p[0] << 8) | p[1]); p += 2; l -= 2; }
+        p = udp; l = ulen;
+        while (l > 1) { sum += (uint16_t)(((uint16_t)p[0] << 8) | p[1]); p += 2; l -= 2; }
+        if (l) sum += (uint16_t)((uint16_t)p[0] << 8);
+        while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+        csum = (uint16_t)~sum;
+        if (csum == 0) csum = 0xFFFF;
+        wr16be(udp + 6, csum);
+    }
+
+    /* IPv4 header */
+    pkt[0] = 0x45; pkt[1] = 0x00;
+    wr16be(pkt + 2, (uint16_t)(20 + ulen));
+    wr16be(pkt + 4, g_ip_ident++);
+    wr16be(pkt + 6, 0);
+    pkt[8] = 64; pkt[9] = 17; wr16be(pkt + 10, 0);
+    wr32be(pkt + 12, src_ip);
+    wr32be(pkt + 16, dst_ip);
+    wr16be(pkt + 10, ip_checksum(pkt, 20));
+    memcpy(pkt + 20, udp, (size_t)ulen);
+    return eth_send(dst_mac, 0x0800, pkt, 20 + ulen);
+}
+
 static void handle_icmp(const uint8_t *pkt, int len, uint32_t src_ip) {
     uint8_t reply[1500];
     if (len < 8) return;
@@ -223,6 +283,56 @@ static void handle_udp(const uint8_t *pkt, int len, uint32_t src_ip) {
     sport = rd16be(pkt + 0); dport = rd16be(pkt + 2); ulen = rd16be(pkt + 4);
     if (ulen < 8 || ulen > (uint16_t)len) return;
     data = pkt + 8; dlen = (int)ulen - 8;
+
+    /* DHCP reply (server 67 -> client 68) */
+    if (sport == 67 && dport == 68) {
+        const uint8_t *opt;
+        int olen;
+        uint32_t xid;
+        uint8_t msg = 0;
+        uint32_t srv = 0, mask = 0, gw = 0, dns = 0;
+        if (dlen < 240) return;
+        if (data[0] != 2) return; /* BOOTREPLY */
+        if (data[1] != 1 || data[2] != 6) return;
+        xid = rd32be(data + 4);
+        if (xid != g_dhcp_xid) return;
+        /* chaddr must match our MAC */
+        {
+            int i; int ok = 1;
+            for (i = 0; i < 6; i++) if (data[28 + i] != g_nic_mac[i]) { ok = 0; break; }
+            if (!ok) return;
+        }
+        if (rd32be(data + 236) != 0x63825363u) return; /* magic cookie */
+        opt = data + 240;
+        olen = dlen - 240;
+        {
+            int i = 0;
+            while (i < olen) {
+                uint8_t code = opt[i++];
+                uint8_t l;
+                if (code == 255) break;
+                if (code == 0) continue;
+                if (i >= olen) break;
+                l = opt[i++];
+                if (i + l > olen) break;
+                if (code == 53 && l == 1) msg = opt[i];
+                else if (code == 1 && l == 4) mask = rd32be(opt + i);
+                else if (code == 3 && l >= 4) gw = rd32be(opt + i);
+                else if (code == 6 && l >= 4) dns = rd32be(opt + i);
+                else if (code == 54 && l == 4) srv = rd32be(opt + i);
+                i += l;
+            }
+        }
+        if (msg == 0) return;
+        g_dhcp_msg_type = msg;
+        g_dhcp_yiaddr = rd32be(data + 16);
+        g_dhcp_server = srv;
+        g_dhcp_mask = mask;
+        g_dhcp_gw = gw;
+        g_dhcp_dns = dns;
+        g_dhcp_got = 1;
+        return;
+    }
 
     if (sport == 53) {
         /* DNS response */
@@ -450,8 +560,8 @@ static void handle_ip(const uint8_t *pkt, int len) {
     dst_ip = rd32be(pkt + 16);
     payload = pkt + ihl; plen = len - ihl;
     if (dst_ip != CFG_IP && dst_ip != 0xFFFFFFFFu) {
-        /* accept broadcasts only for some cases; otherwise ignore */
-        if ((dst_ip & 0xFF) != 0xFF) return;
+        /* accept broadcasts; during DHCP/init also be permissive for 0.0.0.0 */
+        if ((dst_ip & 0xFF) != 0xFF && CFG_IP != 0) return;
     }
     if (proto == 1) handle_icmp(payload, plen, src_ip);
     else if (proto == 6) handle_tcp(payload, plen, src_ip);
@@ -664,6 +774,119 @@ int net_dns(const char *name, uint32_t *ip, int timeout_ms) {
         }
     }
     return 0;
+}
+
+static int dhcp_send(uint8_t msg_type, uint32_t xid, uint32_t req_ip, uint32_t server_ip)
+{
+    uint8_t pkt[548];
+    int i;
+    int opt;
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 1; /* BOOTREQUEST */
+    pkt[1] = 1; /* Ethernet */
+    pkt[2] = 6; /* MAC len */
+    pkt[3] = 0;
+    wr32be(pkt + 4, xid);
+    wr16be(pkt + 8, 0);       /* secs */
+    wr16be(pkt + 10, 0x8000); /* flags: broadcast */
+    /* ciaddr/yiaddr/siaddr/giaddr are zero */
+    for (i = 0; i < 6; i++) pkt[28 + i] = g_nic_mac[i];
+    /* sname/file left zero */
+    wr32be(pkt + 236, 0x63825363u); /* DHCP magic cookie */
+
+    opt = 240;
+    pkt[opt++] = 53; pkt[opt++] = 1; pkt[opt++] = msg_type; /* DHCP Message Type */
+    if (msg_type == 3) { /* DHCPREQUEST */
+        pkt[opt++] = 50; pkt[opt++] = 4; wr32be(pkt + opt, req_ip); opt += 4;    /* Requested IP */
+        if (server_ip != 0) {
+            pkt[opt++] = 54; pkt[opt++] = 4; wr32be(pkt + opt, server_ip); opt += 4; /* Server ID */
+        }
+    }
+    /* Parameter Request List: subnet mask, router, DNS, domain name */
+    pkt[opt++] = 55; pkt[opt++] = 4;
+    pkt[opt++] = 1;  /* subnet mask */
+    pkt[opt++] = 3;  /* router */
+    pkt[opt++] = 6;  /* DNS */
+    pkt[opt++] = 15; /* domain name */
+    pkt[opt++] = 255; /* end */
+
+    return udp_send_raw(0, 68, 0xFFFFFFFFu, 67, bcast_mac, pkt, (int)sizeof(pkt));
+}
+
+static int dhcp_wait(uint8_t want_type, int timeout_ms)
+{
+    uint32_t t0 = nwos_ticks();
+    uint32_t spins = 0;
+    g_dhcp_got = 0;
+    g_dhcp_msg_type = 0;
+    while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+        net_poll();
+        if (g_dhcp_got && g_dhcp_msg_type == want_type) return 1;
+        __asm__ __volatile__("pause");
+        if (++spins > 8000000u) break;
+    }
+    return (g_dhcp_got && g_dhcp_msg_type == want_type);
+}
+
+static void net_apply_defaults(void)
+{
+    CFG_IP   = NET_IP(10,0,2,15);
+    CFG_MASK = NET_IP(255,255,255,0);
+    CFG_GW   = NET_IP(10,0,2,2);
+    CFG_DNS  = NET_IP(10,0,2,3);
+}
+
+void net_init(void)
+{
+    /* Always set working QEMU usernet defaults first so IP is never 0.0.0.0. */
+    net_apply_defaults();
+    g_dhcp_xid = 0x4E574F53u ^ ((uint32_t)g_nic_mac[4] << 8) ^ (uint32_t)g_nic_mac[5] ^ (nwos_ticks() << 16);
+    if (g_dhcp_xid == 0) g_dhcp_xid = 0x12345678u;
+
+    if (!g_nic_ok) return;
+
+    /* Minimal DHCP: Discover -> Offer -> Request -> Ack (2s timeout per step). */
+    g_dhcp_got = 0;
+    g_dhcp_msg_type = 0;
+    if (dhcp_send(1 /*DISCOVER*/, g_dhcp_xid, 0, 0) < 0) return;
+    if (!dhcp_wait(2 /*OFFER*/, 2000)) {
+        /* Timeout: keep safe defaults (10.0.2.15/10.0.2.2). */
+        net_apply_defaults();
+        return;
+    }
+
+    {
+        uint32_t offered_ip = g_dhcp_yiaddr;
+        uint32_t server_ip = g_dhcp_server;
+        uint32_t mask = g_dhcp_mask;
+        uint32_t gw = g_dhcp_gw;
+        uint32_t dns = g_dhcp_dns;
+
+        if (offered_ip == 0) {
+            net_apply_defaults();
+            return;
+        }
+
+        g_dhcp_got = 0;
+        g_dhcp_msg_type = 0;
+        if (dhcp_send(3 /*REQUEST*/, g_dhcp_xid, offered_ip, server_ip) < 0) {
+            net_apply_defaults();
+            return;
+        }
+        if (!dhcp_wait(5 /*ACK*/, 2000)) {
+            net_apply_defaults();
+            return;
+        }
+
+        /* Apply DHCP lease. Keep sane fallbacks for missing options. */
+        CFG_IP = (g_dhcp_yiaddr != 0) ? g_dhcp_yiaddr : offered_ip;
+        CFG_MASK = (g_dhcp_mask != 0) ? g_dhcp_mask : (mask != 0 ? mask : NET_IP(255,255,255,0));
+        CFG_GW = (g_dhcp_gw != 0) ? g_dhcp_gw : (gw != 0 ? gw : NET_IP(10,0,2,2));
+        CFG_DNS = (g_dhcp_dns != 0) ? g_dhcp_dns : (dns != 0 ? dns : NET_IP(10,0,2,3));
+        if (CFG_GW == 0) CFG_GW = NET_IP(10,0,2,2);
+        if (CFG_DNS == 0) CFG_DNS = NET_IP(10,0,2,3);
+        if (CFG_MASK == 0) CFG_MASK = NET_IP(255,255,255,0);
+    }
 }
 
 int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf, int max_len)

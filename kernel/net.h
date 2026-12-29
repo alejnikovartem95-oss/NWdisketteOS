@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 int net_ready(void);
+void net_init(void);
 void net_get_ip(uint32_t *ip, uint32_t *mask, uint32_t *gw, uint32_t *dns);
 void net_get_mac(uint8_t mac[6]);
 void net_format_ip(uint32_t ip, char *out);
