@@ -20,6 +20,9 @@ static uint8_t g_paint_dir = NWFS_DIR_HOME;
 static int g_paint_browse = 0;
 static nwfs_entry_t g_paint_files[16];
 static int g_paint_files_count = 0;
+static int g_paint_drawing = 0;
+static int g_paint_last_x = -1;
+static int g_paint_last_y = -1;
 
 static const uint32_t PALETTE16[16] = {
     0x000000,0x1D2B53,0x7E2553,0x008751,0xAB5236,0x5F574F,0xC2C3C7,0xFFF1E8,
@@ -30,6 +33,31 @@ static void paint_set_msg(const char *s){ k_strcpy(g_paint_msg, s); }
 static void paint_ensure(void){ if(g_paint_init) return; memset(paint_buf_ptr(),0,PAINT_W*PAINT_H); g_paint_init=1; }
 static void paint_pset(int x,int y,uint8_t c){ if((unsigned)x<(unsigned)PAINT_W && (unsigned)y<(unsigned)PAINT_H) paint_buf_ptr()[y*PAINT_W+x]=c; }
 static uint8_t paint_pget(int x,int y){ if((unsigned)x<(unsigned)PAINT_W && (unsigned)y<(unsigned)PAINT_H) return paint_buf_ptr()[y*PAINT_W+x]; return 0; }
+
+static void paint_brush(int x, int y, uint8_t c) {
+    /* 2x2 brush to match existing feel */
+    paint_pset(x, y, c);
+    paint_pset(x + 1, y, c);
+    paint_pset(x, y + 1, c);
+    paint_pset(x + 1, y + 1, c);
+}
+
+static void paint_line(int x0, int y0, int x1, int y1, uint8_t c) {
+    int dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
+    int sx = (x0 < x1) ? 1 : -1;
+    int dy = (y1 > y0) ? (y0 - y1) : (y1 - y0); /* negative */
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        paint_brush(x0, y0, c);
+        if (x0 == x1 && y0 == y1) break;
+        {
+            int e2 = err * 2;
+            if (e2 >= dy) { err += dy; x0 += sx; }
+            if (e2 <= dx) { err += dx; y0 += sy; }
+        }
+    }
+}
 static void paint_fill(int x,int y,uint8_t nc){
     uint8_t oc=paint_pget(x,y);
     int i;
@@ -258,6 +286,7 @@ void handle_paint_click(Window *w, int mx, int my, int drag){
 
     /* canvas area */
     if(point_in_rect(mx,my,px,py,PAINT_W*PAINT_SCALE,PAINT_H*PAINT_SCALE)){
+        uint8_t c;
         cx = (mx - px) / PAINT_SCALE;
         cy = (my - py) / PAINT_SCALE;
         if(cx<0) cx=0;
@@ -266,18 +295,27 @@ void handle_paint_click(Window *w, int mx, int my, int drag){
         if(cy>=PAINT_H) cy=PAINT_H-1;
         if(g_paint_tool==1){
             if(!drag) paint_fill(cx,cy,g_paint_color);
-        } else if(g_paint_tool==2) {
-            paint_pset(cx,cy,0);
-            if(cx+1<PAINT_W) paint_pset(cx+1,cy,0);
-            if(cy+1<PAINT_H) paint_pset(cx,cy+1,0);
-            if(cx+1<PAINT_W && cy+1<PAINT_H) paint_pset(cx+1,cy+1,0);
+            g_paint_drawing = 0;
         } else {
-            paint_pset(cx,cy,g_paint_color);
-            if(cx+1<PAINT_W) paint_pset(cx+1,cy,g_paint_color);
-            if(cy+1<PAINT_H) paint_pset(cx,cy+1,g_paint_color);
-            if(cx+1<PAINT_W && cy+1<PAINT_H) paint_pset(cx+1,cy+1,g_paint_color);
+            c = (g_paint_tool==2) ? 0 : g_paint_color;
+            if (!drag || !g_paint_drawing) {
+                paint_brush(cx, cy, c);
+                g_paint_drawing = 1;
+                g_paint_last_x = cx;
+                g_paint_last_y = cy;
+            } else {
+                paint_line(g_paint_last_x, g_paint_last_y, cx, cy, c);
+                g_paint_last_x = cx;
+                g_paint_last_y = cy;
+            }
         }
+    } else if (drag) {
+        /* keep stroke state but don't draw outside canvas */
+    } else {
+        g_paint_drawing = 0;
     }
 }
 
-void paint_init_state(void){ g_paint_init = 0; g_paint_tool = 0; g_paint_color = 15; paint_set_msg("Ready"); }
+void paint_init_state(void){ g_paint_init = 0; g_paint_tool = 0; g_paint_color = 15; g_paint_drawing = 0; g_paint_last_x = -1; g_paint_last_y = -1; paint_set_msg("Ready"); }
+
+void paint_stroke_end(void){ g_paint_drawing = 0; g_paint_last_x = -1; g_paint_last_y = -1; }

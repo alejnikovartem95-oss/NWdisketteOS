@@ -1,0 +1,10 @@
+*.o
+*.bin
+*.elf
+*.img
+*.iso
+*.log
+*.zip
+*.tar.gz
+build/
+release/

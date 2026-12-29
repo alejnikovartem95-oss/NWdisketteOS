@@ -26,6 +26,8 @@ int keyq_pop(int *key, char *ch);
 void keyq_reset(void);
 
 void mouse_init(void);
+void mouse_hw_init(void);
+void mouse_poll(void);
 void input_poll(void);
 void kbd_flush(void);
 uint32_t nwos_ticks(void);

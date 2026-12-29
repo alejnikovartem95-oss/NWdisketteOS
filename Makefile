@@ -16,7 +16,7 @@ KERNEL_OBJS := $(patsubst kernel/%.c,build/%.o,$(KERNEL_SRCS))
 GUI_OBJS    := $(patsubst gui/%.c,build/%.o,$(GUI_SRCS))
 APP_OBJS    := $(KERNEL_OBJS) $(GUI_OBJS)
 
-.PHONY: all img iso run clean size
+.PHONY: all img iso run clean size release
 
 all: img iso
 
@@ -87,6 +87,71 @@ iso: img
 		-b nwdisketteos.img -c boot.catalog \
 		build/iso
 	@echo "ISO: build/nwdisketteos.iso"
+
+release: img
+	@mkdir -p release
+	@cp build/nwdisketteos.img release/NWdisketteOS-v1.0-floppy.img
+	@echo "Release: release/NWdisketteOS-v1.0-floppy.img"
+	@if [ -n "$(ISO_TOOL)" ]; then \
+		$(MAKE) --no-print-directory iso; \
+		cp build/nwdisketteos.iso release/NWdisketteOS-v1.0.iso; \
+		echo "Release: release/NWdisketteOS-v1.0.iso"; \
+	else \
+		echo "WARN: genisoimage/mkisofs/xorrisofs not found, skipping ISO release artifact"; \
+	fi
+	@rm -rf build/release/linux build/release/windows
+	@mkdir -p build/release/linux build/release/windows
+	@cp build/nwdisketteos.img build/release/linux/nwdisketteos.img
+	@cp build/nwdisketteos.img build/release/windows/nwdisketteos.img
+	@printf '%s\n' \
+		'NWdisketteOS v1.0 (New Year Edition)' \
+		'' \
+		'Quick start (Linux):' \
+		'  1. Install QEMU: sudo apt install qemu-system-x86' \
+		'  2. Run: ./run_linux.sh' \
+		'' \
+		'Manual run:' \
+		'  qemu-system-i386 -fda nwdisketteos.img -m 512 -netdev user,id=n0 -device rtl8139,netdev=n0 -vga std' \
+		'' \
+		'Project: https://github.com/novik133/NWdisketteOS' \
+		> build/release/linux/README.txt
+	@printf '%s\n' \
+		'#!/usr/bin/env bash' \
+		'set -euo pipefail' \
+		'cd "$(dirname "$0")"' \
+		'exec qemu-system-i386 -fda nwdisketteos.img -m 512 -netdev user,id=n0 -device rtl8139,netdev=n0 -vga std' \
+		> build/release/linux/run_linux.sh
+	@chmod +x build/release/linux/run_linux.sh
+	@printf '%s\n' \
+		'NWdisketteOS v1.0 (New Year Edition)' \
+		'' \
+		'Quick start (Windows):' \
+		'  1. Install QEMU for Windows (https://www.qemu.org/download/#windows)' \
+		'  2. Make sure qemu-system-i386.exe is in PATH' \
+		'  3. Run run_windows.bat' \
+		'' \
+		'Manual run:' \
+		'  qemu-system-i386.exe -fda nwdisketteos.img -m 512 -netdev user,id=n0 -device rtl8139,netdev=n0 -vga std' \
+		'' \
+		'Project: https://github.com/novik133/NWdisketteOS' \
+		> build/release/windows/README.txt
+	@printf '%s\r\n' \
+		'@echo off' \
+		'cd /d "%~dp0"' \
+		'where qemu-system-i386.exe >nul 2>nul' \
+		'if errorlevel 1 (' \
+		'  echo QEMU not found in PATH.' \
+		'  echo Install QEMU from https://www.qemu.org/download/#windows and add it to PATH.' \
+		'  pause' \
+		'  exit /b 1' \
+		')' \
+		'qemu-system-i386.exe -fda nwdisketteos.img -m 512 -netdev user,id=n0 -device rtl8139,netdev=n0 -vga std' \
+		> build/release/windows/run_windows.bat
+	@tar -C build/release/linux -czf release/NWdisketteOS-v1.0-Linux.tar.gz nwdisketteos.img README.txt run_linux.sh
+	@echo "Release: release/NWdisketteOS-v1.0-Linux.tar.gz"
+	@(cd build/release/windows && zip -q -9 ../../../release/NWdisketteOS-v1.0-Windows.zip nwdisketteos.img README.txt run_windows.bat)
+	@echo "Release: release/NWdisketteOS-v1.0-Windows.zip"
+	@echo "All release artifacts are ready in release/"
 
 run: all
 	./run_vm.sh

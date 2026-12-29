@@ -1197,12 +1197,165 @@ int nic_recv(uint8_t *out, int maxlen) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* PS/2 i8042 safety helpers (drain/ACK)                                      */
+/* -------------------------------------------------------------------------- */
+static int ps2_wait_outbuf(void) { /* wait until output buffer full (bit0) */
+    uint32_t t = 100000;
+    while (t--) { if (d_inb(0x64) & 1) return 1; }
+    return 0;
+}
+static int ps2_wait_inbuf(void) { /* wait until input buffer empty (bit1==0) */
+    uint32_t t = 100000;
+    while (t--) { if ((d_inb(0x64) & 2) == 0) return 1; }
+    return 0;
+}
+static void ps2_flush_output(void) {
+    /* Drain all unread bytes from i8042 output buffer so stale mouse/keyboard
+     * ACK/data bytes cannot block the Boot Menu or IRQ handlers. */
+    uint32_t guard = 256;
+    while ((d_inb(0x64) & 1) != 0 && guard--) {
+        (void)d_inb(0x60);
+        /* small spin */
+        __asm__ __volatile__("pause");
+    }
+}
+
+/* Boot Menu / text-mode keyboard poll helper:
+ * if an AUX (mouse, bit 5 set in status) byte is stuck in the i8042 output
+ * buffer while IRQ12 is masked, consume and discard it so it cannot block
+ * keyboard bytes from being read. */
+void ps2_drain_aux(void) {
+    uint32_t guard = 64;
+    while (guard--) {
+        uint8_t st = d_inb(0x64);
+        if ((st & 0x01) == 0) break; /* output buffer empty */
+        if ((st & 0x20) != 0) {
+            /* AUX/mouse byte: read and discard */
+            (void)d_inb(0x60);
+        } else {
+            /* keyboard (or other non-AUX) byte: leave for keyboard path */
+            break;
+        }
+    }
+}
+
+/* Safe PS/2 mouse sample-rate setup (100 Hz). NOT wired here because the real
+ * mouse_init()/IRQ handlers live in kernel/input.c and kernel/irq.c in this
+ * codebase; kept as a correct reference implementation within drivers.c. */
+static int __attribute__((unused)) ps2_mouse_send_cmd(uint8_t cmd) {
+    if (!ps2_wait_inbuf()) return 0;
+    d_outb(0x64, 0xD4);
+    if (!ps2_wait_inbuf()) return 0;
+    d_outb(0x60, cmd);
+    if (!ps2_wait_outbuf()) return 0;
+    return (d_inb(0x60) == 0xFA); /* ACK */
+}
+
+static int __attribute__((unused)) ps2_mouse_set_rate_100_safe(void) {
+    /* Sequence required: set rate BEFORE 0xF4 (Enable Data Reporting);
+     * each command waits for its 0xFA ACK with the bounded timeout above. */
+    if (!ps2_mouse_send_cmd(0xF3)) return 0;  /* Set Sample Rate */
+    if (!ps2_mouse_send_cmd(100)) return 0;   /* 100 Hz (0x64) */
+    return 1;
+}
+
+extern void kbd_ring_push(uint8_t b);
+extern void mouse_ring_push(uint8_t b);
+
+static int g_mouse_hw_inited = 0;
+
+/* PS/2 mouse init for GUI start (bounded timeouts only, no startup blocking).
+ * Contains the required i8042/PS/2 enable+reporting sequence. */
+extern void mouse_init(void); /* shared input state init (sets g_mouse_present) */
+void mouse_hw_init(void) {
+    uint8_t cb = 0x47; /* safe default: translation + keyboard IRQ/clock enabled */
+    uint32_t guard;
+
+    /* Initialize shared mouse state (g_mouse_present/buttons/cursor center),
+     * then apply the corrected i8042 command byte and 100 Hz reporting setup. */
+    mouse_init();
+
+    /* 1) Clear output buffer (hard limit: no more than 32 bytes). */
+    {
+        uint32_t clear_guard = 32;
+        while ((d_inb(0x64) & 0x01) != 0 && clear_guard--) {
+            (void)d_inb(0x60);
+        }
+    }
+
+    /* 2) Enable auxiliary PS/2 mouse port (0xA8). */
+    if (ps2_wait_inbuf()) d_outb(0x64, 0xA8);
+
+    /* 3) Read Command Byte, preserve keyboard IRQ1 (0x01) and translation
+     * (0x40), enable IRQ12 (0x02), and enable both port clocks (~0x30). */
+    if (ps2_wait_inbuf()) d_outb(0x64, 0x20);
+    if (ps2_wait_outbuf()) {
+        cb = d_inb(0x60);
+    }
+    cb = (uint8_t)((cb | 0x43) & ~0x30);
+    if (ps2_wait_inbuf()) d_outb(0x64, 0x60);
+    if (ps2_wait_inbuf()) d_outb(0x60, cb);
+
+    /* 4) Mouse commands: F6 (defaults) -> ACK, F3 100Hz -> ACK, F4 (enable reporting) -> ACK. */
+    (void)ps2_mouse_send_cmd(0xF6);
+    (void)ps2_mouse_set_rate_100_safe();
+    (void)ps2_mouse_send_cmd(0xF4);
+
+    /* Drain leftover ACK/data bytes (bounded to 32 reads). */
+    guard = 32;
+    while ((d_inb(0x64) & 0x01) != 0 && guard--) {
+        (void)d_inb(0x60);
+    }
+
+    /* 5) Unmask timer/keyboard/cascade on master and IRQ12 on slave PIC. */
+    d_outb(0x21, (uint8_t)(d_inb(0x21) & ~0x07));      /* IRQ0, IRQ1, IRQ2 */
+    d_outb(0xA1, (uint8_t)(d_inb(0xA1) & ~(1 << 4)));  /* IRQ12 */
+
+    g_mouse_hw_inited = 1;
+}
+
+/* Safe non-blocking polling for PS/2 bytes (GUI loop fallback).
+ * Handles both mouse (status bit5=1) and keyboard bytes, max 16 bytes/call.
+ * Bytes go through the same rings as IRQ1/IRQ12 handlers so input_poll()
+ * parses them with the existing keyboard/mouse parser. */
+void mouse_poll(void) {
+    int n = 16;
+
+    if (!g_mouse_hw_inited) {
+        /* Lazy safety net: ensure mouse is initialized when GUI starts polling. */
+        mouse_hw_init();
+    }
+
+    while (n-- > 0) {
+        uint32_t flags;
+        uint8_t st, data;
+
+        /* Snapshot status+data atomically wrt IRQ1/IRQ12 to avoid double reads. */
+        __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+        st = d_inb(0x64);
+        if ((st & 0x01) == 0) {
+            if (flags & 0x200u) __asm__ __volatile__("sti" ::: "memory");
+            break;
+        }
+        data = d_inb(0x60);
+        /* Only feed a real PS/2 keyboard byte (OBF=1, AUX=0) to the keyboard
+         * handler; stray mouse/status bytes must never become phantom keys. */
+        if ((st & 0x21) == 0x01) kbd_ring_push(data);
+        else if ((st & 0x21) == 0x21) mouse_ring_push(data);
+        if (flags & 0x200u) __asm__ __volatile__("sti" ::: "memory");
+    }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Driver core                                                                */
 /* -------------------------------------------------------------------------- */
 
 void drivers_init(void) {
     pci_dev_t *uhci = 0, *rtl = 0;
     int i;
+
+    /* Ensure i8042 output buffer is clean before we proceed. */
+    ps2_flush_output();
 
     g_pci_count = 0; g_usb_count = 0;
     g_usb_uhci_ok = 0; g_usb_kbd_active = 0; g_usb_mouse_active = 0;

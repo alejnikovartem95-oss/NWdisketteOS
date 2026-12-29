@@ -10,6 +10,7 @@
 #include "nw_video.h"
 #include "nw_apps.h"
 #include "nwfs.h"
+#include "task.h"
 #include "drivers.h"
 #include "mem.h"
 #include "block.h"
@@ -575,6 +576,8 @@ void term_exec_str(const char *input, int from_script) {
             k_append(out, TERM_CMDS[k].desc);
             term_put(out, TC_TEXT);
         }
+        term_put("  ps        list tasks (PID/STATE/TICKS/NAME)", TC_TEXT);
+        term_put("  kill <p>  kill task by PID", TC_TEXT);
         term_put("TAB completes a command, Up/Down browses history.", TC_DIM);
         term_put("Scripts: run <file.sh> (nwsh commands, # comments). echo text > file saves to /home.", TC_DIM);
     } else if (k_streq(cmd, "info")) {
@@ -1260,6 +1263,39 @@ void term_exec_str(const char *input, int from_script) {
         if (!arg[0]) term_put("Usage: dns <hostname>", TC_AMBER);
         else if (net_dns(arg, &ip, 3000)) { net_format_ip(ip, ips); out[0]=0; k_append(out,arg); k_append(out," -> "); k_append(out,ips); term_put(out, TC_GREEN); }
         else term_put("DNS: no answer / timeout", TC_RED);
+    } else if (k_streq(cmd, "ps")) {
+        char out[TERM_MAX_COLS + 1];
+        int i;
+        term_put("PID  STATE    TICKS      NAME", TC_AMBER);
+        for (i = 0; i < task_count(); i++) {
+            const task_t *t = task_get(i);
+            if (!t || t->state == TASK_UNUSED) continue;
+            out[0] = 0;
+            k_append_uint(out, (uint32_t)(t->id >= 0 ? t->id : 0));
+            while (k_strlen(out) < 5) k_append(out, " ");
+            k_append(out, task_state_name(t->state));
+            while (k_strlen(out) < 14) k_append(out, " ");
+            k_append_uint(out, t->ticks);
+            while (k_strlen(out) < 25) k_append(out, " ");
+            k_append(out, t->name[0] ? t->name : "?");
+            term_put(out, (t->state == TASK_RUNNING) ? TC_GREEN : (t->state == TASK_DEAD ? TC_RED : TC_TEXT));
+        }
+    } else if (k_streq(cmd, "kill")) {
+        int pid = 0;
+        int i = 0;
+        int ok = 0;
+        if (!arg[0]) {
+            term_put("Usage: kill <pid>", TC_AMBER);
+        } else {
+            while (arg[i] >= '0' && arg[i] <= '9') { pid = pid * 10 + (arg[i] - '0'); ok = 1; i++; }
+            if (!ok) {
+                term_put("kill: bad pid", TC_RED);
+            } else if (task_kill(pid) == 0) {
+                char out[48]; out[0]=0; k_append(out, "Killed PID "); k_append_uint(out, (uint32_t)pid); term_put(out, TC_GREEN);
+            } else {
+                char out[48]; out[0]=0; k_append(out, "kill: no such PID "); k_append_uint(out, (uint32_t)pid); term_put(out, TC_RED);
+            }
+        }
     } else if (k_streq(cmd, "about")) {
         term_put("NWdisketteOS v1.0 - a tiny 32-bit OS that boots from one 1.44 MB floppy.", TC_TEXT);
         term_put("No libc, no VM: just a kernel, a VESA framebuffer and nwsh.", TC_TEXT);

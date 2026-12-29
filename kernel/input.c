@@ -235,34 +235,72 @@ static const uint8_t keymap_ru_shift[128] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
-static void mouse_wait_write(void) { uint32_t t = 100000; while (t--) { if ((inb(0x64) & 2) == 0) return; } }
-static void mouse_wait_read(void) { uint32_t t = 100000; while (t--) { if ((inb(0x64) & 1) != 0) return; } }
-static void mouse_write_cmd(uint8_t cmd) { mouse_wait_write(); outb(0x64, 0xD4); mouse_wait_write(); outb(0x60, cmd); }
-static uint8_t mouse_read_data(void) { mouse_wait_read(); return inb(0x60); }
+static int mouse_wait_write(void) {
+    uint32_t t = 100000;
+    while (t--) { if ((inb(0x64) & 2) == 0) return 1; }
+    return 0;
+}
+static int mouse_wait_read(void) {
+    uint32_t t = 100000;
+    while (t--) { if ((inb(0x64) & 1) != 0) return 1; }
+    return 0;
+}
+static int mouse_read_data(uint8_t *out) {
+    if (!mouse_wait_read()) return 0;
+    *out = inb(0x60);
+    return 1;
+}
+static int mouse_write_cmd(uint8_t cmd) {
+    if (!mouse_wait_write()) return 0;
+    outb(0x64, 0xD4);
+    if (!mouse_wait_write()) return 0;
+    outb(0x60, cmd);
+    return 1;
+}
+static int mouse_write_cmd_ack(uint8_t cmd) {
+    uint8_t ack = 0;
+    if (!mouse_write_cmd(cmd)) return 0;
+    if (!mouse_read_data(&ack)) return 0;
+    return (ack == 0xFA);
+}
+
+static void mouse_flush_output(void) {
+    uint32_t guard = 256;
+    while ((inb(0x64) & 0x01) != 0 && guard--) {
+        (void)inb(0x60);
+    }
+}
 
 /* Called once with interrupts still disabled. */
 void mouse_init(void) {
-    uint8_t status, ack;
+    uint8_t status;
+
     g_mouse_present = 0;
     g_mouse_x = g_fb_w / 2;
     g_mouse_y = g_fb_h / 2;
     g_mouse_buttons = 0;
     g_mouse_cycle = 0;
 
-    mouse_wait_write(); outb(0x64, 0xA8); /* enable aux port */
-    mouse_wait_write(); outb(0x64, 0x20); /* read command byte */
-    mouse_wait_read(); status = inb(0x60);
-    status |= 0x02;           /* IRQ12 on aux data */
-    status &= (uint8_t)~0x20; /* aux clock enabled */
-    mouse_wait_write(); outb(0x64, 0x60);
-    mouse_wait_write(); outb(0x60, status);
+    mouse_flush_output();
 
-    mouse_write_cmd(0xF6); ack = mouse_read_data(); (void)ack; /* set defaults */
-    mouse_write_cmd(0xF3); ack = mouse_read_data(); (void)ack; /* set sample rate */
-    mouse_write_cmd(100);  ack = mouse_read_data(); (void)ack;
-    mouse_write_cmd(0xE8); ack = mouse_read_data(); (void)ack; /* set resolution */
-    mouse_write_cmd(3);    ack = mouse_read_data(); (void)ack; /* 8 counts/mm */
-    mouse_write_cmd(0xF4); ack = mouse_read_data(); (void)ack; /* enable reporting */
+    if (mouse_wait_write()) outb(0x64, 0xA8); /* enable aux port */
+    if (mouse_wait_write()) outb(0x64, 0x20); /* read command byte */
+    if (mouse_read_data(&status)) {
+        status |= 0x02;           /* IRQ12 on aux data */
+        status &= (uint8_t)~0x20; /* aux clock enabled */
+        if (mouse_wait_write()) outb(0x64, 0x60);
+        if (mouse_wait_write()) outb(0x60, status);
+    }
+
+    /* Safe sequence: defaults -> sample rate 200Hz -> enable reporting (0xF4) */
+    (void)mouse_write_cmd_ack(0xF6); /* set defaults */
+    if (mouse_write_cmd_ack(0xF3)) { /* set sample rate */
+        (void)mouse_write_cmd_ack(200); /* 200 Hz for smoother cursor */
+    }
+    (void)mouse_write_cmd_ack(0xF4); /* enable reporting LAST */
+
+    /* Final drain: drop stale ACK/data bytes before IRQ1/IRQ12 start using the buffer */
+    mouse_flush_output();
     g_mouse_present = 1;
 }
 
@@ -322,9 +360,9 @@ static void keyboard_handle_byte(uint8_t sc) {
     if (sc == 0x1C) { emit_key(KEY_ENTER, '\n'); return; }
     if (sc == 0x0E) { emit_key(KEY_BACKSPACE, '\b'); return; }
     if (sc == 0x0F) { emit_key(KEY_TAB, '\t'); return; }
-    if (sc == 0x02) { emit_key(KEY_1, '1'); return; }
-    if (sc == 0x03) { emit_key(KEY_2, '2'); return; }
-    if (sc == 0x04) { emit_key(KEY_3, '3'); return; }
+    if (sc == 0x02) { emit_key(kbd_shift ? KEY_CHAR : KEY_1, kbd_shift ? '!' : '1'); return; }
+    if (sc == 0x03) { emit_key(kbd_shift ? KEY_CHAR : KEY_2, kbd_shift ? '@' : '2'); return; }
+    if (sc == 0x04) { emit_key(kbd_shift ? KEY_CHAR : KEY_3, kbd_shift ? '#' : '3'); return; }
 
     {
         uint8_t ch = 0;

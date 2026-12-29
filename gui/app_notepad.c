@@ -149,38 +149,16 @@ int handle_notepad_key(int key, char ch) {
         if (note_len < NOTE_MAX - 1) { note_buf[note_len++] = '\n'; note_buf[note_len] = 0; }
         return 1;
     }
-    if (note_name_focus) {
-        if (key == KEY_BACKSPACE) { if (note_name_len > 0) { note_name_len--; note_name[note_name_len] = 0; } return 1; }
-        if (key == KEY_ENTER || key == KEY_ESC) { note_name_focus = 0; return 1; }
-        if (c && c >= 32 && c <= 126 && note_name_len < NOTE_NAME_MAX - 1) {
-            char cc = c;
-            if (cc >= 'a' && cc <= 'z') cc = (char)(cc - 32);
-            if ((cc >= 'A' && cc <= 'Z') || (cc >= '0' && cc <= '9') || cc == '.' || cc == '_' || cc == '-') {
-                note_name[note_name_len++] = cc; note_name[note_name_len] = 0;
-            }
-            return 1;
-        }
-        return 0;
-    }
-    if (key == KEY_BACKSPACE) {
-        if (note_len > 0) { note_len--; note_buf[note_len] = 0; }
-        return 1;
-    }
-    if (key == KEY_ENTER) {
-        if (note_len < NOTE_MAX - 1) { note_buf[note_len++] = '\n'; note_buf[note_len] = 0; }
-        return 1;
-    }
     if (c && note_len < NOTE_MAX - 1 && (uint8_t)c >= 32 && (uint8_t)c != 127) {
-        /* Support Cyrillic: direct CP1251->CP866 mapping for Russian letters */
-        if (g_kbd_layout && (uint8_t)c >= 0xC0 && (uint8_t)c <= 0xDF) {
-            /* Cyrillic capital letters in source - map to CP866 */
-            note_buf[note_len++] = (uint8_t)(c - 0xC0 + 0x80);
-        } else if (!g_kbd_layout && (uint8_t)c >= 0xE0 && (uint8_t)c <= 0xFF) {
-            /* Cyrillic small letters in source - map to CP866 */
-            note_buf[note_len++] = (uint8_t)(c - 0xE0 + 0x80);
-        } else {
-            note_buf[note_len++] = c;
-        }
+        /* Keyboard driver already produces correct CP866 (RU) or ASCII (EN) chars,
+         * including Shift/CapsLock case and shifted symbols. Store as-is. */
+        note_buf[note_len++] = c;
+        note_buf[note_len] = 0;
+        return 1;
+    }
+    /* Also accept extended CP866 Cyrillic bytes that come as signed-negative chars */
+    if ((uint8_t)c >= 0x80 && note_len < NOTE_MAX - 1) {
+        note_buf[note_len++] = c;
         note_buf[note_len] = 0;
         return 1;
     }

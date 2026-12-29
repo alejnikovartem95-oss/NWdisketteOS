@@ -23,6 +23,7 @@ void draw_mines(const Window *w);
 void paint_init_state(void);
 void handle_paint_click(Window *w, int mx, int my, int drag);
 void draw_paint(const Window *w);
+void paint_stroke_end(void);
 
 /* Help */
 void draw_help(const Window *w);

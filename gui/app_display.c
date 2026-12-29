@@ -71,7 +71,7 @@ void draw_display(const Window *w) {
     draw_bevel_button(x0+276,y0+266,50,24,"60s",g_ss_timeout==60);
     /* PC Speaker toggle */
     draw_bevel_button(x0+12,y0+266,80,26,g_speaker_on ? "Speaker: ON" : "Speaker: OFF", g_speaker_on);
-    draw_bevel_button(x0+12,y0+296,80,26,"SaveCfg",0);
+    draw_bevel_button(x0+12,y0+300,80,26,"SaveCfg",0);
     draw_bevel_button(x0+100,y0+300,80,26,"LoadCfg",0);
     draw_text_t(x0+190,y0+306,g_display_msg,0x8FA6C7,1);
     (void)ih;

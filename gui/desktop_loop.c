@@ -221,6 +221,8 @@ void desktop_loop(void) {
             } else if ((mb & 1) && g_focus >= 0 && g_focus < g_win_count && g_windows[g_focus].type == APP_PAINT) {
                 handle_paint_click(&g_windows[g_focus], mx, my, 1);
                 scene_dirty = 1;
+            } else {
+                paint_stroke_end();
             }
             if (right_press) {
                 handle_right_click(mx, my);

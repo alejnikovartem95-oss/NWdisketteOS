@@ -3,6 +3,7 @@
 #include "nw_input.h"
 #include "nw_io.h"
 #include "nw_lib.h"
+#include "task.h"
 
 /* -------------------------------------------------------------------------- */
 /* Interrupt controller, PIT timebase, CMOS RTC                               */
@@ -29,9 +30,11 @@ __asm__(
 ".global irq\\n\\()_stub\n"
 "irq\\n\\()_stub:\n"
 "  pusha\n"
+"  pushl %esp\n"
 "  pushl $\\n\n"
 "  call irq_dispatch\n"
-"  addl $4, %esp\n"
+"  addl $8, %esp\n"
+"  movl %eax, %esp\n"
 "  popa\n"
 "  iret\n"
 ".endm\n"
@@ -140,25 +143,25 @@ void isr_exception_handler(isr_frame_t *f) {
 }
 
 /* Called from the assembly stubs with interrupts disabled. */
-void irq_dispatch(uint32_t irq) {
+uint32_t irq_dispatch(uint32_t irq, uint32_t current_esp) {
     if (irq == 0) {
         g_ticks++;
         outb(0x20, 0x20);
+        return task_schedule(current_esp);
     } else if (irq == 1) {
-        int n;
-        for (n = 0; n < 16; n++) {
-            uint8_t st = inb(0x64);
-            if ((st & 1) == 0 || (st & 0x20)) break;
+        /* Read strictly one byte per IRQ1; avoids loops on stuck controller data. */
+        uint8_t st = inb(0x64);
+        if ((st & 0x01) && !(st & 0x20)) {
             kbd_ring_push(inb(0x60));
         }
         outb(0x20, 0x20);
     } else if (irq == 2) {
         outb(0x20, 0x20);
     } else if (irq == 12) {
-        int n;
-        for (n = 0; n < 16; n++) {
-            uint8_t st = inb(0x64);
-            if ((st & 1) == 0 || !(st & 0x20)) break;
+        /* Read strictly ONE byte per IRQ12 to avoid getting stuck in the handler
+         * when the PS/2 mouse sends a continuous stream (e.g. 200 Hz / QEMU). */
+        uint8_t st = inb(0x64);
+        if ((st & 0x01) && (st & 0x20)) {
             mouse_ring_push(inb(0x60));
         }
         outb(0xA0, 0x20);
@@ -167,6 +170,7 @@ void irq_dispatch(uint32_t irq) {
         if (irq >= 8) outb(0xA0, 0x20);
         outb(0x20, 0x20);
     }
+    return current_esp;
 }
 
 static void idt_set_gate(int vec, void (*fn)(void)) {
@@ -178,12 +182,50 @@ static void idt_set_gate(int vec, void (*fn)(void)) {
     g_idt[vec].off_hi = (uint16_t)(off >> 16);
 }
 
+static void idt_set_gate_user(int vec, void (*fn)(void)) {
+    uint32_t off = (uint32_t)(uintptr_t)fn;
+    g_idt[vec].off_lo = (uint16_t)(off & 0xFFFF);
+    g_idt[vec].sel = 0x08;
+    g_idt[vec].zero = 0;
+    g_idt[vec].flags = 0xEE; /* present, ring 3, 32-bit interrupt gate */
+    g_idt[vec].off_hi = (uint16_t)(off >> 16);
+}
+
+/* int 0x80 syscall: eax=nr, ebx=arg1. Returns value in eax. */
+typedef struct {
+    uint32_t edi, esi, ebp, esp_dummy, ebx, edx, ecx, eax;
+} syscall_regs_t;
+
+uint32_t syscall_dispatch(syscall_regs_t *r) {
+    switch (r->eax) {
+        case 0: /* sys_exit */ task_exit(); return 0;
+        case 1: /* sys_yield */ /* cooperative: real switch happens on next IRQ0; mark via yield flag not needed */ return 0;
+        case 2: /* sys_getpid */ return (uint32_t)task_getpid();
+        default: return (uint32_t)-1;
+    }
+}
+
+__asm__(
+".text\n"
+".global isr_sys80\n"
+"isr_sys80:\n"
+"  pusha\n"
+"  push %esp\n"
+"  call syscall_dispatch\n"
+"  add $4, %esp\n"
+"  movl %eax, 28(%esp)\n" /* overwrite saved EAX */
+"  popa\n"
+"  iret\n"
+);
+extern void isr_sys80(void);
+
 void irq_install(void) {
     int i;
     struct idt_ptr idtr;
     for (i = 0; i < 256; i++) idt_set_gate(i, isr_default);
     for (i = 0; i < 32; i++) idt_set_gate(i, EXC_HANDLERS[i]);
     for (i = 0; i < 16; i++) idt_set_gate(IRQ_BASE + i, IRQ_HANDLERS[i]);
+    idt_set_gate_user(0x80, isr_sys80);
     idtr.limit = (uint16_t)(sizeof(g_idt) - 1);
     idtr.base = (uint32_t)(uintptr_t)g_idt;
     __asm__ __volatile__("lidt %0" : : "m"(idtr));
