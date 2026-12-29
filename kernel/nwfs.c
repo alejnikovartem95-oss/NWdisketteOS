@@ -1,0 +1,428 @@
+#include "nwfs.h"
+#include "block.h"
+
+typedef struct __attribute__((packed)) {
+    uint8_t  used;
+    char     name[NWFS_NAME_LEN];
+    uint16_t size;
+    uint8_t  type;
+    uint8_t  year_lo;
+    uint8_t  year_hi;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  dir_id;      /* reserved[0] */
+    uint8_t  reserved[11];
+} nwfs_disk_entry_t; /* 32 bytes */
+
+static int nwfs_name_eq(const char *a, const char *b) {
+    int i;
+    for (i = 0; i < NWFS_NAME_LEN; i++) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'a' && ca <= 'z') ca -= 32;
+        if (cb >= 'a' && cb <= 'z') cb -= 32;
+        if (ca != cb) return 0;
+        if (ca == 0) return 1;
+    }
+    return 1;
+}
+
+static void nwfs_name_copy(char *dst, const char *src) {
+    int i = 0;
+    for (; i < NWFS_NAME_LEN - 1 && src && src[i]; i++) dst[i] = src[i];
+    dst[i] = 0;
+    for (i++; i < NWFS_NAME_LEN; i++) dst[i] = 0;
+}
+
+static void nwfs_memzero(void *p, int n) {
+    uint8_t *b = (uint8_t*)p;
+    int i; for (i = 0; i < n; i++) b[i] = 0;
+}
+
+static uint32_t nwfs_crc32(const uint8_t *data, uint32_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    uint32_t i, b;
+    for (i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+const char *nwfs_dir_name(uint8_t dir) {
+    switch (dir) {
+        case NWFS_DIR_SYS:   return "sys";
+        case NWFS_DIR_HOME:  return "home";
+        case NWFS_DIR_CACHE: return "cache";
+        case NWFS_DIR_ROOT:  return "root";
+        default: return "home";
+    }
+}
+
+int nwfs_dir_quota(uint8_t dir) {
+    switch (dir) {
+        case NWFS_DIR_SYS:   return 4;
+        case NWFS_DIR_HOME:  return 10;
+        case NWFS_DIR_CACHE: return 2;
+        default: return 0;
+    }
+}
+
+static int nwfs_dev(void) { return BLK_FDD0; }
+
+static int nwfs_read_dir(uint8_t *sec) {
+    if (!block_read(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) return 0;
+    if (!(sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S')) {
+        int i;
+        for (i = 0; i < 512; i++) sec[i] = 0;
+        sec[0] = 'N'; sec[1] = 'W'; sec[2] = 'F'; sec[3] = 'S';
+        sec[4] = 3; /* version */
+        if (!block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) return 0;
+    } else {
+        /* upgrade marker to v3 on write later; accept v2/v3 */
+        if (sec[4] < 2) sec[4] = 3;
+    }
+    return 1;
+}
+
+static nwfs_disk_entry_t *nwfs_ent(uint8_t *sec, int i) {
+    return (nwfs_disk_entry_t*)(sec + 16 + i * 32);
+}
+
+static uint8_t nwfs_norm_dir(uint8_t dir) {
+    if (dir == NWFS_DIR_SYS || dir == NWFS_DIR_HOME || dir == NWFS_DIR_CACHE || dir == NWFS_DIR_ROOT) return dir;
+    return NWFS_DIR_HOME;
+}
+
+static void nwfs_fill_entry(nwfs_disk_entry_t *e, const char *name, uint16_t size,
+                            uint8_t type, uint8_t dir, uint16_t year, uint8_t month, uint8_t day) {
+    nwfs_memzero(e, sizeof(*e));
+    e->used = 1;
+    nwfs_name_copy(e->name, name);
+    e->size = size;
+    e->type = type;
+    e->year_lo = (uint8_t)(year & 0xFF);
+    e->year_hi = (uint8_t)((year >> 8) & 0xFF);
+    e->month = month;
+    e->day = day;
+    e->dir_id = nwfs_norm_dir(dir);
+}
+
+static void nwfs_entry_out(const nwfs_disk_entry_t *e, nwfs_entry_t *out) {
+    out->used = e->used;
+    nwfs_name_copy(out->name, e->name);
+    out->size = e->size;
+    out->type = e->type;
+    out->dir = nwfs_norm_dir(e->dir_id);
+    out->year = (uint16_t)e->year_lo | ((uint16_t)e->year_hi << 8);
+    out->month = e->month;
+    out->day = e->day;
+}
+
+int nwfs_dir_count(uint8_t dir) {
+    static uint8_t sec[512];
+    int i, n = 0;
+    dir = nwfs_norm_dir(dir);
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir) n++;
+    }
+    return n;
+}
+
+int nwfs_list(nwfs_entry_t *out, int max) {
+    static uint8_t sec[512];
+    int i, n = 0;
+    if (max <= 0) return 0;
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES && n < max; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used) { nwfs_entry_out(e, &out[n]); n++; }
+    }
+    return n;
+}
+
+int nwfs_list_dir(uint8_t dir, nwfs_entry_t *out, int max) {
+    static uint8_t sec[512];
+    int i, n = 0;
+    if (max <= 0) return 0;
+    dir = nwfs_norm_dir(dir);
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES && n < max; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir) { nwfs_entry_out(e, &out[n]); n++; }
+    }
+    return n;
+}
+
+int nwfs_stat_in(uint8_t dir, const char *name, nwfs_entry_t *out) {
+    static uint8_t sec[512];
+    int i;
+    if (!name || !name[0] || !out) return 0;
+    dir = nwfs_norm_dir(dir);
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) {
+            nwfs_entry_out(e, out);
+            return 1;
+        }
+    }
+    return 0;
+}
+int nwfs_stat(const char *name, nwfs_entry_t *out) { return nwfs_stat_in(NWFS_DIR_HOME, name, out); }
+
+static int nwfs_quota_ok(uint8_t dir, int slot, int already_in_dir) {
+    int quota = nwfs_dir_quota(dir);
+    if (quota <= 0) return 0;
+    /* if this save is replacing existing file in same dir, quota already includes it */
+    if (already_in_dir) return 1;
+    return (nwfs_dir_count(dir) < quota) ? 1 : 0;
+}
+
+int nwfs_save_meta_in(uint8_t dir, const char *name, const void *data, uint16_t size, uint8_t type,
+                      uint16_t year, uint8_t month, uint8_t day) {
+    static uint8_t sec[512];
+    static uint8_t buf[512];
+    int i, slot = -1, free_slot = -1;
+    uint16_t left = size;
+    const uint8_t *p = (const uint8_t*)data;
+    int replacing_same = 0;
+
+    if (!name || !name[0]) return 0;
+    dir = nwfs_norm_dir(dir);
+    if (size > NWFS_MAX_SIZE) size = NWFS_MAX_SIZE;
+    if (!nwfs_read_dir(sec)) return 0;
+
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) { slot = i; replacing_same = 1; break; }
+        if (!e->used && free_slot < 0) free_slot = i;
+    }
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) return -1;
+    if (!nwfs_quota_ok(dir, slot, replacing_same)) return -2; /* quota exceeded */
+
+    for (i = 0; i < NWFS_SLOT_SECTORS; i++) {
+        uint16_t j, chunk = left > 512 ? 512 : left;
+        for (j = 0; j < 512; j++) buf[j] = 0;
+        for (j = 0; j < chunk; j++) buf[j] = p[j];
+        if (!block_write(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + i), buf, 1)) return 0;
+        if (left > 512) { left -= 512; p += 512; } else { left = 0; p += chunk; }
+    }
+
+    nwfs_fill_entry(nwfs_ent(sec, slot), name, size, type, dir, year, month, day);
+    sec[4] = 3;
+    return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+}
+
+int nwfs_save_meta(const char *name, const void *data, uint16_t size, uint8_t type,
+                   uint16_t year, uint8_t month, uint8_t day) {
+    return nwfs_save_meta_in(NWFS_DIR_HOME, name, data, size, type, year, month, day);
+}
+
+static uint8_t nwfs_guess_type(const char *name) {
+    int i, dot = -1;
+    for (i = 0; name && name[i]; i++) if (name[i] == '.') dot = i;
+    if (dot >= 0) {
+        char e1 = name[dot+1], e2 = name[dot+2], e3 = name[dot+3];
+        if (e1 >= 'a' && e1 <= 'z') e1 -= 32;
+        if (e2 >= 'a' && e2 <= 'z') e2 -= 32;
+        if (e3 >= 'a' && e3 <= 'z') e3 -= 32;
+        if (e1 == 'B' && e2 == 'I' && e3 == 'N') return NWFS_T_BIN;
+        if (e1 == 'I' && e2 == 'M' && e3 == 'G') return NWFS_T_IMG;
+        if (e1 == 'S' && e2 == 'Y' && e3 == 'S') return NWFS_T_SYS;
+    }
+    return NWFS_T_TEXT;
+}
+
+int nwfs_save_in(uint8_t dir, const char *name, const void *data, uint16_t size) {
+    return nwfs_save_meta_in(dir, name, data, size, nwfs_guess_type(name), 2026, 1, 1);
+}
+int nwfs_save(const char *name, const void *data, uint16_t size) {
+    return nwfs_save_in(NWFS_DIR_HOME, name, data, size);
+}
+
+int nwfs_load_in(uint8_t dir, const char *name, void *data, uint16_t max, uint16_t *out_size) {
+    static uint8_t sec[512];
+    static uint8_t buf[512];
+    int i, slot = -1;
+    uint16_t size, left;
+    uint8_t *p = (uint8_t*)data;
+    if (out_size) *out_size = 0;
+    if (!name || !name[0]) return 0;
+    dir = nwfs_norm_dir(dir);
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) { slot = i; break; }
+    }
+    if (slot < 0) return -1;
+    size = nwfs_ent(sec, slot)->size;
+    if (size > max) size = max;
+    left = size;
+    for (i = 0; i < NWFS_SLOT_SECTORS; i++) {
+        uint16_t j, chunk = left > 512 ? 512 : left;
+        if (!block_read(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + i), buf, 1)) return 0;
+        for (j = 0; j < chunk; j++) p[j] = buf[j];
+        if (left > 512) { left -= 512; p += 512; } else { left = 0; p += chunk; }
+    }
+    if (out_size) *out_size = size;
+    return 1;
+}
+int nwfs_load(const char *name, void *data, uint16_t max, uint16_t *out_size) {
+    return nwfs_load_in(NWFS_DIR_HOME, name, data, max, out_size);
+}
+
+int nwfs_delete_in(uint8_t dir, const char *name) {
+    static uint8_t sec[512];
+    int i;
+    if (!name || !name[0]) return 0;
+    dir = nwfs_norm_dir(dir);
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) {
+            nwfs_memzero(e, sizeof(*e));
+            sec[4] = 3;
+            return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+        }
+    }
+    return -1;
+}
+int nwfs_delete(const char *name) { return nwfs_delete_in(NWFS_DIR_HOME, name); }
+
+int nwfs_info(nwfs_info_t *out) {
+    static uint8_t sec[512];
+    int i;
+    uint32_t used = 0, bytes = 0;
+    if (!out) return 0;
+    out->total_slots = NWFS_MAX_FILES;
+    out->used_slots = 0; out->free_slots = 0; out->bytes_used = 0; out->bytes_free = 0;
+    if (!nwfs_read_dir(sec)) return 0;
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used) { used++; bytes += e->size; }
+    }
+    out->used_slots = used;
+    out->free_slots = NWFS_MAX_FILES - used;
+    out->bytes_used = bytes;
+    out->bytes_free = (NWFS_MAX_FILES - used) * NWFS_MAX_SIZE;
+    return 1;
+}
+
+static void nwfs_append(char *dst, int max, const char *s) {
+    int i = 0, j = 0;
+    if (!dst || !s || max <= 0) return;
+    while (i < max - 1 && dst[i]) i++;
+    while (i < max - 1 && s[j]) dst[i++] = s[j++];
+    dst[i] = 0;
+}
+static void nwfs_append_u(char *dst, int max, uint32_t v) {
+    char tmp[16]; int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    else { char rev[16]; int r=0; while (v && r < 16) { rev[r++] = (char)('0' + (v % 10)); v /= 10; } while (r > 0) tmp[n++] = rev[--r]; }
+    tmp[n] = 0; nwfs_append(dst, max, tmp);
+}
+static void nwfs_append_hex(char *dst, int max, uint32_t v) {
+    char tmp[9]; int i;
+    for (i = 0; i < 8; i++) tmp[i] = "0123456789ABCDEF"[(v >> (28 - i*4)) & 0xF];
+    tmp[8] = 0; nwfs_append(dst, max, tmp);
+}
+
+int nwfs_fsck(char *report, int report_max) {
+    static uint8_t sec[512];
+    int i, bad = 0, used = 0;
+    if (report && report_max > 0) report[0] = 0;
+    if (!nwfs_read_dir(sec)) {
+        if (report) nwfs_append(report, report_max, "NWFS: cannot read directory sector");
+        return -1;
+    }
+    if (!(sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S')) bad++;
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used) {
+            used++;
+            if (e->size > NWFS_MAX_SIZE) bad++;
+            if (e->name[0] == 0) bad++;
+            if (nwfs_dir_quota(nwfs_norm_dir(e->dir_id)) == 0 && e->dir_id != NWFS_DIR_ROOT) bad++;
+        }
+    }
+    /* quota check */
+    {
+        uint8_t dirs[3] = { NWFS_DIR_SYS, NWFS_DIR_HOME, NWFS_DIR_CACHE };
+        for (i = 0; i < 3; i++) {
+            int c = nwfs_dir_count(dirs[i]);
+            if (c > nwfs_dir_quota(dirs[i])) bad++;
+        }
+    }
+    if (report) {
+        nwfs_append(report, report_max, "NWFS fsck: files=");
+        nwfs_append_u(report, report_max, (uint32_t)used);
+        nwfs_append(report, report_max, " bad=");
+        nwfs_append_u(report, report_max, (uint32_t)bad);
+        nwfs_append(report, report_max, bad ? " (issues)" : " (ok)");
+    }
+    return bad;
+}
+
+int nwfs_clone(int src_dev, int dst_dev, int dry_run, char *report, int report_max) {
+    /* Clone key regions: boot+stage2+kernel (0..999), kernel backup (1000..1779),
+       NWFS dir+data (600..728) is inside 0..999? no, NWFS is 600..728.
+       We clone full tracked ranges: 0..2879 (whole floppy) logically, but do it in chunks.
+       For dry-run: read both sides, compute CRC over ranges and compare. */
+    static uint8_t sbuf[512];
+    static uint8_t dbuf[512];
+    uint32_t ranges[4][2] = { {0, 5}, {5, 780}, {600, 129}, {2879, 1} }; /* boot, kernel, nwfs region, service */
+    int r, i;
+    uint32_t total = 0, mismatches = 0, errors = 0;
+    uint32_t crc_src = 0xFFFFFFFFu, crc_dst = 0xFFFFFFFFu;
+    if (report && report_max > 0) report[0] = 0;
+    if (!block_get(src_dev) || !block_get(dst_dev)) { if (report) nwfs_append(report, report_max, "clone: bad device"); return -1; }
+    if (!block_is_ready(src_dev)) { if (report) nwfs_append(report, report_max, "clone: src not ready"); return -1; }
+    if (!dry_run && !block_is_ready(dst_dev)) { if (report) nwfs_append(report, report_max, "clone: dst not ready"); return -1; }
+
+    for (r = 0; r < 4; r++) {
+        uint32_t lba = ranges[r][0];
+        uint32_t cnt = ranges[r][1];
+        for (i = 0; i < (int)cnt; i++) {
+            uint32_t cur = lba + (uint32_t)i;
+            int ok_s = block_read(src_dev, cur, sbuf, 1);
+            int ok_d = 0;
+            if (dry_run) {
+                /* dry-run: if dst not ready, just hash src and report */
+                ok_d = block_is_ready(dst_dev) ? block_read(dst_dev, cur, dbuf, 1) : 0;
+            } else {
+                ok_d = block_write(dst_dev, cur, sbuf, 1);
+            }
+            total++;
+            if (!ok_s) { errors++; continue; }
+            crc_src = nwfs_crc32(sbuf, 512) ^ (crc_src << 1); /* rolling mix */
+            if (dry_run) {
+                if (ok_d) {
+                    uint32_t cs = nwfs_crc32(sbuf, 512);
+                    uint32_t cd = nwfs_crc32(dbuf, 512);
+                    crc_dst = cd ^ (crc_dst << 1);
+                    if (cs != cd) mismatches++;
+                } else {
+                    mismatches++; /* can't verify dst */
+                }
+            } else {
+                if (!ok_d) errors++;
+                else { crc_dst = nwfs_crc32(sbuf, 512) ^ (crc_dst << 1); }
+            }
+        }
+    }
+
+    if (report) {
+        nwfs_append(report, report_max, dry_run ? "clone_test(dry-run): " : "clone: ");
+        nwfs_append(report, report_max, "sectors="); nwfs_append_u(report, report_max, total);
+        nwfs_append(report, report_max, " mismatches="); nwfs_append_u(report, report_max, mismatches);
+        nwfs_append(report, report_max, " errors="); nwfs_append_u(report, report_max, errors);
+        nwfs_append(report, report_max, " srcCRC="); nwfs_append_hex(report, report_max, crc_src);
+        nwfs_append(report, report_max, " dstCRC="); nwfs_append_hex(report, report_max, crc_dst);
+        if (errors == 0 && (dry_run ? 1 : (mismatches == 0))) nwfs_append(report, report_max, " OK");
+        else nwfs_append(report, report_max, " WARN");
+    }
+    return (errors == 0) ? (int)mismatches : -2;
+}

@@ -1,0 +1,16 @@
+#ifndef NW_IO_H
+#define NW_IO_H
+
+#include <stdint.h>
+
+static inline void outb(uint16_t port, uint8_t val) { __asm__ __volatile__("outb %0, %1" : : "a"(val), "Nd"(port)); }
+static inline uint8_t inb(uint16_t port) { uint8_t ret; __asm__ __volatile__("inb %1, %0" : "=a"(ret) : "Nd"(port)); return ret; }
+static inline void outw(uint16_t port, uint16_t val) { __asm__ __volatile__("outw %0, %1" : : "a"(val), "Nd"(port)); }
+static inline uint16_t inw(uint16_t port) { uint16_t ret; __asm__ __volatile__("inw %1, %0" : "=a"(ret) : "Nd"(port)); return ret; }
+static inline void io_wait(void) { outb(0x80, 0); }
+static inline void cpu_pause(void) { __asm__ __volatile__("pause"); }
+/* sleep until the next interrupt (timer 1 ms / keyboard / mouse). STI takes
+ * effect after the following instruction, so an already pending IRQ wakes us. */
+static inline void cpu_idle(void) { __asm__ __volatile__("sti; hlt" ::: "memory"); }
+
+#endif

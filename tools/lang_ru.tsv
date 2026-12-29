@@ -1,0 +1,312 @@
+# English (exact key)\tRussian (CP866 at build time)
+Terminal	Терминал
+Notepad	Блокнот
+Calculator	Калькулятор
+Task Manager	Диспетчер задач
+Welcome	Приветствие
+Files - A:	Файлы - A:
+Minesweeper	Сапёр
+Device Manager	Устройства
+Clock	Часы
+Paint	Графика
+Help	Справка
+HexView	ХексВью
+Settings	Настройки
+Display Settings	Настройки экрана
+Floppy A:	Флоппи A:
+Display	Экран
+Devices	Устройства
+Monitor	Монитор
+Calc	Кальк.
+Mines	Сапёр
+Screensaver	Заставка
+Reboot	Перезагрузка
+Shut Down	Завершение работы
+Shutdown	Выключение
+Start	Пуск
+Programs	Программы
+System	Система
+Floppy OS	Флоппи-ОС
+Ready	Готово
+Enter opens. Del deletes saved note.	Enter - открыть. Del - удалить файл.
+Enter opens. Del deletes NWFS file.	Enter - открыть. Del - удалить файл NWFS.
+DISPI mode	Режим DISPI
+NWdisketteOS v1.9 - Help	NWdisketteOS v1.9 - Справка
+Terminal (nwsh):	Терминал (nwsh):
+Disk layout:	Разметка диска:
+ 0 boot 1-4 stage2 5-784 kernel 1000+ backup	 0 загрузка 1-4 stage2 5-784 ядро 1000+ копия
+ 544-575 paint  600-729 NWFS  2879 service rec	 544-575 графика  600-729 NWFS  2879 служ. запись
+NWFS dirs: /sys /home /cache  (quotas, Open/Save dialogs)	Папки NWFS: /sys /home /cache  (квоты, диалоги файлов)
+Notepad/Paint: choose dir + Browse, Save/Load by name.	Блокнот/Графика: папка + Обзор, Сохранить/Загрузить по имени.
+Terminal: ls cat rm df fsck clone_test   HexView: arrows	Терминал: ls cat rm df fsck clone_test   HexView: стрелки
+Control center	Центр управления
+Input language:	Язык ввода:
+Current: 	Текущий: 
+English	Английский
+Alt+Shift - switch language	Alt+Shift - смена языка
+Theme:	Тема:
+Display:	Дисплей:
+Display Settings...	Настройки экрана...
+Mode 	Режим 
+  UI 	  интерфейс 
+System:	Система:
+Speaker: ON	Динамик: ВКЛ
+Speaker: OFF	Динамик: ВЫКЛ
+Screensaver 20s	Заставка 20с
+Screensaver 60s	Заставка 60с
+Configuration:	Конфигурация:
+SaveCfg	Сохранить
+LoadCfg	Загрузить
+Changes apply immediately.	Изменения применяются сразу.
+Language: English	Язык: английский
+Theme: Blue	Тема: Синий
+Theme: Luna	Тема: Луна
+Theme: Hacker	Тема: Хакер
+Theme: XP Luna	Тема: XP Луна
+Screensaver: 20s	Заставка: 20с
+Screensaver: 60s	Заставка: 60с
+Saved.	Сохранено.
+Save err	Ошибка сохр.
+Loaded.	Загружено.
+Load err	Ошибка загр.
+Resolution:	Разрешение:
+Native 	Родной 
+SS: 	Заставка: 
+20s	20с
+60s	60с
+Failed	Ошибка
+SS 20s	Заставка 20с
+SS 60s	Заставка 60с
+Blue	Синий
+Luna	Луна
+Hacker	Хакер
+s	с
+Select a file first.	Сначала выберите файл.
+Folder /	Папка /
+  quota=	  квота=
+  used=	  занято=
+ is a binary file - cannot open.	 - двоичный файл, открыть нельзя.
+Reading 	Чтение 
+ from A:...	 с A:...
+Opened in Notepad.	Открыто в Блокноте.
+Loaded note	Заметка загружена
+Loaded NWFS file.	Файл NWFS загружен.
+Load error.	Ошибка загрузки.
+Only NWFS files can be deleted.	Удалять можно только файлы NWFS.
+Select a NWFS file.	Выберите файл NWFS.
+Deleted NWFS file.	Файл NWFS удалён.
+Delete error.	Ошибка удаления.
+1.44MB NWFS  objects: 	Объекты NWFS 1.44МБ: 
+Name	Имя
+Size	Размер
+Type	Тип
+Dir	Папка
+DIR	ПАПКА
+Name:	Имя:
+Save	Сохр.
+Load	Загр.
+Browse	Обзор
+New	Нов.
+NWFS dirs: /sys /home /cache  (Save/Load uses selected dir)	Папки NWFS: /sys /home /cache  (Сохр./Загр. в выбранную папку)
+Open/Save dialog - files in selected dir:	Диалог открытия/сохранения - файлы в папке:
+(empty)	(пусто)
+b)	б)
+Click a filename to select it.	Щёлкните имя файла для выбора.
+Ctrl+S save, Ctrl+L load. Dir button cycles /sys,/home,/cache.	Ctrl+S - сохр., Ctrl+L - загр. Кнопка папки: /sys,/home,/cache.
+Dir changed	Папка изменена
+Set name	Задайте имя
+Saved	Сохранено
+Table full	Таблица заполнена
+Quota full	Квота исчерпана
+Save error	Ошибка сохр.
+Loaded	Загружено
+Not found	Не найден
+Load error	Ошибка загр.
+Selected	Выбрано
+Pen	Перо
+Erase	Ластик
+Eraser	Ластик
+Fill	Залить
+Clear	Сброс
+Colors:	Цвета:
+Canvas 	Холст 
+  NWFS dir /	  папка NWFS /
+Tool:	Инструмент:
+Open/Save dialog:	Диалог файлов:
+Click name to select	Щёлкните имя
+Cleared	Очищено
+Saved to NWFS	Сохранено в NWFS
+Quota/full	Квота/полно
+Loaded image	Изображение загружено
+No image	Нет изображения
+Selected name	Имя выбрано
+Color selected	Цвет выбран
+Mines:	Мины:
+YOU WIN!	ПОБЕДА!
+BOOM!	БУМ!
+L-click open	ЛКМ - открыть
+New Game (R)	Новая игра (R)
+CPU	ЦП
+CPU history	График ЦП
+RAM	ОЗУ
+ MB	 МБ
+Free: 	Свободно: 
+ MB   Heap 0x00400000-0x20000000	 МБ   куча 0x00400000-0x20000000
+Uptime: 	Время работы: 
+   Windows: 	   Окна: 
+Open windows (select + Close):	Открытые окна (выбрать + Закрыть):
+[min] 	[сверн] 
+[win] 	[окно] 
+Close	Закрыть
+(no windows)	(нет окон)
+kmalloc/kfree heap active. Click row to select, Close to kill.	Куча kmalloc/kfree активна. Выберите строку, Закрыть - закрыть.
+Device Manager / Drivers (detected at boot)	Устройства / драйверы (обнаружено при загрузке)
+Video: 	Видео: 
+  driver=bochs-dispi/vesa (VBE framebuffer)	  драйвер=bochs-dispi/vesa (VBE-буфер)
+Input: PS/2 kbd+mouse	Ввод: PS/2 клавиатура+мышь
+ + USB HID keyboard	 + USB HID клавиатура
+ + USB HID mouse	 + USB HID мышь
+  |  USB UHCI: ready	  |  USB UHCI: готов
+  |  USB UHCI: not found	  |  USB UHCI: не найден
+PCI devices:	Устройства PCI:
+  drv=	  драйвер=
+none	нет
+USB devices:	Устройства USB:
+(none enumerated - add -device usb-kbd/-device usb-mouse to test)	(не найдены - добавьте -device usb-kbd/-device usb-mouse)
+ addr 	 адрес 
+Network: 	Сеть: 
+no NIC	нет NIC
+Wi-Fi note: Realtek RTL8822BU/RTL8821CE are detected, but need firmware +	Wi-Fi: Realtek RTL8822BU/RTL8821CE найдены, но нужны прошивка +
+802.11/WPA2 stack (full driver is a next-stage task). Network uses RTL8139 now.	802.11/WPA2 (полный драйвер - следующий этап). Сеть работает через RTL8139.
+Sector loaded	Сектор загружен
+Read error	Ошибка чтения
+HexView - Floppy sector	HexView - сектор дискеты
+OK	ОК
+ERR	ОШИБКА
+Offs  00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ASCII	Смещ 00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ASCII
+Keys: Left/Right +-1  PgUp/PgDn +-16  Home/End	Клавиши: Влево/Вправо +-1  PgUp/PgDn +-16  Home/End
+Sun	Вс
+Mon	Пн
+Tue	Вт
+Wed	Ср
+Thu	Чт
+Fri	Пт
+Sat	Сб
+Jan	янв
+Feb	фев
+Mar	мар
+Apr	апр
+May	мая
+Jun	июн
+Jul	июл
+Aug	авг
+Sep	сен
+Oct	окт
+Nov	ноя
+Dec	дек
+Generic PCI device	Обычное устройство PCI
+Intel 440FX host bridge	Intel 440FX: мост хоста
+Intel PIIX3 ISA bridge	Intel PIIX3: мост ISA
+Intel PIIX IDE controller	Intel PIIX: контроллер IDE
+Virtio network	Сеть Virtio
+Intel GPU (VESA/VBE only)	GPU Intel (только VESA/VBE)
+NVIDIA GPU (VESA/VBE only)	GPU NVIDIA (только VESA/VBE)
+AMD/ATI GPU (VESA/VBE only)	GPU AMD/ATI (только VESA/VBE)
+VGA compatible adapter (VESA/VBE)	VGA-совместимый адаптер (VESA/VBE)
+USB UHCI controller	Контроллер USB UHCI
+USB EHCI controller	Контроллер USB EHCI
+USB xHCI controller	Контроллер USB xHCI
+USB controller	Контроллер USB
+Wireless network controller	Беспроводной сетевой контроллер
+Ethernet controller	Контроллер Ethernet
+PCI bridge	Мост PCI
+PCI host/ISA bridge	Мост PCI host/ISA
+Storage controller	Контроллер накопителей
+Multimedia device	Мультимедиа-устройство
+Serial/COM controller	Последовательный порт COM
+Wireless controller	Беспроводной контроллер
+USB device	Устройство USB
+USB hub	Концентратор USB
+USB HID mouse	Мышь USB HID
+USB HID keyboard	Клавиатура USB HID
+Realtek Bluetooth Radio	Радио Realtek Bluetooth
+Realtek USB wireless device	Беспроводное устройство Realtek USB
+USB HID device	Устройство USB HID
+USB mass storage device	Накопитель USB
+USB vendor-specific device	Спец. устройство USB
+Low-speed USB device	Низкоскоростное устройство USB
+other	другое
+keyboard	клавиатура
+mouse	мышь
+wifi	Wi-Fi
+bluetooth	Bluetooth
+hub	концентратор
+hid	HID
+mass storage	накопитель
+unknown	неизвестно
+Unknown	Неизвестно
+none (BIOS disk only)	нет (только диск через BIOS)
+none (needs rtw88 fw + 802.11)	нет (нужна прошивка rtw88 + 802.11)
+none (EHCI not supported)	нет (EHCI не поддерживается)
+none (xHCI not supported)	нет (xHCI не поддерживается)
+none (no Wi-Fi driver)	нет (нет драйвера Wi-Fi)
+none (hub unsupported)	нет (концентраторы не поддерживаются)
+none (low-speed not supported)	нет (низкая скорость не поддерживается)
+none (HID keyboard already bound)	нет (HID-клавиатура уже подключена)
+none (no Bluetooth stack)	нет (нет стека Bluetooth)
+Press any key to return to the boot menu...	Нажмите любую клавишу для возврата в меню загрузки...
+1. Disk scan / bad sectors	1. Проверка диска / сбойные сектора
+2. Sector map	2. Карта секторов
+3. Recovery tools	3. Средства восстановления
+4. File recovery	4. Восстановление файлов
+5. Install to HDD	5. Установка на HDD
+6. Boot NWdisketteOS	6. Загрузить NWdisketteOS
+7. Boot NWdisketteOS (safe mode)	7. Загрузить NWdisketteOS (безопасный режим)
+NWdisketteOS Boot Menu	Меню загрузки NWdisketteOS
+Select an action (Up/Down + Enter, or press 1-7)	Выберите действие (Вверх/Вниз + Enter, или 1-7)
+Floppy A: 1.44 MB    HDD0: 	Дискета A: 1.44 МБ    HDD0: 
+ MB (	 МБ (
+ sectors)	 секторов)
+ready	готов
+not present	отсутствует
+ATA model: 	Модель ATA: 
+Esc: redraw menu	Esc: перерисовать меню
+Disk scan / bad sectors	Проверка диска / сбойные сектора
+Floppy A (FDD0): 	Дискета A (FDD0): 
+present	присутствует
+missing	отсутствует
+not registered	не зарегистрирован
+ sectors (1.44 MB)	 секторов (1.44 МБ)
+Boot sector LBA 0 read: OK	Загрузочный сектор LBA 0 прочитан: OK
+Boot sector LBA 0 read: FAILED	Ошибка чтения загрузочного сектора LBA 0
+Full surface scan is available from the OS recovery tools.	Полное сканирование доступно в средствах восстановления ОС.
+LBA 0          : Boot sector / BPB	LBA 0          : Загрузочный сектор / BPB
+LBA 1-4        : Stage2 bootloader	LBA 1-4        : Загрузчик Stage2
+LBA 5-...      : Kernel image	LBA 5-...      : Образ ядра
+LBA 600        : NWFS directory	LBA 600        : Каталог NWFS
+LBA 601-728    : NWFS file data slots	LBA 601-728    : Слоты данных NWFS
+LBA 1000-...   : Kernel backup copy	LBA 1000-...   : Резервная копия ядра
+LBA 2879       : Service recovery record	LBA 2879       : Служебная запись восстановления
+Floppy sector map	Карта секторов дискеты
+Recovery tools	Средства восстановления
+System recovery information:	Информация для восстановления системы:
+  - Boot sector and kernel backup are stored on floppy.	  - Загрузочный сектор и копия ядра хранятся на дискете.
+  - Service record at LBA 2879 contains kernel CRC.	  - Служебная запись LBA 2879 содержит CRC ядра.
+  - ATA HDD0: 	  - ATA HDD0: 
+ready, 	готов, 
+ sectors (	 секторов (
+ MB)	 МБ)
+not available	недоступен
+  - Model: 	  - Модель: 
+Use nwsh commands: hddinfo, hdd_test, clone_test	Команды nwsh: hddinfo, hdd_test, clone_test
+File recovery (NWFS)	Восстановление файлов (NWFS)
+Cannot read NWFS directory.	Не удалось прочитать каталог NWFS.
+NWFS directory is empty.	Каталог NWFS пуст.
+NWFS files found: 	Найдено файлов NWFS: 
+ bytes	 байт
+Install NWdisketteOS to HDD	Установка NWdisketteOS на HDD
+Target: BLK_HDD0 (ATA primary master): 	Цель: BLK_HDD0 (основной мастер ATA): 
+Capacity: 	Ёмкость: 
+Model: 	Модель: 
+After booting, use nwsh: clone_test / nwfs clone tools.	После загрузки используйте nwsh: clone_test / клонирование NWFS.
+Attach build/hdd.img as IDE primary master and reboot.	Подключите build/hdd.img как IDE primary master и перезагрузитесь.

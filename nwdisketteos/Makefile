@@ -1,0 +1,93 @@
+CC      := gcc
+CFLAGS  := -m32 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib \
+           -fno-pic -fno-pie -fno-tree-loop-distribute-patterns \
+           -fno-asynchronous-unwind-tables -fno-unwind-tables \
+           -mno-sse -mno-mmx -mno-80387 -msoft-float -fno-strict-aliasing \
+           -Os -Wall -ffunction-sections -fdata-sections
+INCLUDES := -Iinclude -Ikernel -Igui
+KERNEL_MAX := 399360
+ISO_TOOL := $(shell command -v genisoimage 2>/dev/null || command -v mkisofs 2>/dev/null || command -v xorrisofs 2>/dev/null)
+
+KERNEL_SRCS := $(wildcard kernel/*.c)
+GUI_SRCS    := $(wildcard gui/*.c)
+KERNEL_OBJS := $(patsubst kernel/%.c,build/%.o,$(KERNEL_SRCS))
+GUI_OBJS    := $(patsubst gui/%.c,build/%.o,$(GUI_SRCS))
+APP_OBJS    := $(KERNEL_OBJS) $(GUI_OBJS)
+
+.PHONY: all img iso run clean size
+
+all: img iso
+
+build:
+	mkdir -p build
+
+build/boot.bin: boot/boot.asm | build
+	nasm -f bin $< -o $@
+
+build/kernel_entry.o: kernel/kernel_entry.asm | build
+	nasm -f elf32 $< -o $@
+
+build/%.o: kernel/%.c | build
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
+build/%.o: gui/%.c | build
+	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
+# Link ELF kernel image (for nm symbol analysis and gc-sections)
+build/kernel.elf: build/kernel_entry.o $(APP_OBJS) kernel/linker.ld | build
+	ld -m elf_i386 -T kernel/linker.ld -o $@ build/kernel_entry.o $(APP_OBJS) \
+          --gc-sections --no-warn-rwx-segments
+
+# Convert ELF to raw binary for floppy diskette
+build/kernel.bin: build/kernel.elf | build
+	objcopy -O binary -j .text -j .rodata -j .data -S $< $@
+
+# Display top-10 heaviest symbols for memory control
+size:
+	@echo "=== Top 10 heaviest symbols in kernel object files ==="
+	@nm $(KERNEL_OBJS) 2>/dev/null | grep ' T ' | awk '{printf "%s %s\n", $$1, $$3}' | sort -n -r | head -n 10
+	@echo ""
+	@echo "=== Kernel binary size ==="
+	@sz=$$(stat -c%s build/kernel.bin 2>/dev/null || echo 0); \
+	  echo "kernel.bin: $$sz bytes"
+
+build/hdd.img: | build
+	@if [ ! -f $@ ]; then \
+	    dd if=/dev/zero of=$@ bs=1M count=16 status=none; \
+	    echo "HDD image: $@ (16 MB)"; \
+	fi
+
+img: build/kernel.bin build/boot.bin build/hdd.img | build
+	@sz=$$(stat -c%s build/kernel.bin); \
+	  if [ $$sz -gt $(KERNEL_MAX) ]; then \
+	    echo "ERROR: kernel.bin is $$sz bytes (max $(KERNEL_MAX) loadable)"; exit 1; \
+	  fi; \
+	  ksect=$$(( (sz + 511) / 512 + 8 )); \
+	  max_ksect=$$(( ($(KERNEL_MAX) + 511) / 512 )); \
+	  if [ $$ksect -gt $$max_ksect ]; then ksect=$$max_ksect; fi; \
+	  echo "kernel.bin: $$sz bytes ($$(( (sz+511)/512 )) sectors), loading $$ksect sectors (max $$max_ksect)"; \
+	  nasm -f bin -DKERNEL_SECT=$$ksect boot/stage2.asm -o build/stage2.bin
+	dd if=/dev/zero of=build/nwdisketteos.img bs=512 count=2880 status=none
+	dd if=build/boot.bin of=build/nwdisketteos.img conv=notrunc status=none
+	dd if=build/stage2.bin of=build/nwdisketteos.img seek=1 conv=notrunc status=none
+	dd if=build/kernel.bin of=build/nwdisketteos.img seek=5 conv=notrunc status=none
+	# Backup kernel copy at LBA 1000 for service recovery
+	dd if=build/kernel.bin of=build/nwdisketteos.img seek=1000 conv=notrunc status=none
+	# Service record at last sector (2879)
+	python3 tools/make_recovery_record.py build/kernel.bin build/recovery.bin
+	dd if=build/recovery.bin of=build/nwdisketteos.img seek=2879 conv=notrunc status=none
+
+iso: img
+	@if [ -z "$(ISO_TOOL)" ]; then echo "ERROR: genisoimage/mkisofs/xorrisofs not found"; exit 1; fi
+	mkdir -p build/iso
+	cp build/nwdisketteos.img build/iso/nwdisketteos.img
+	$(ISO_TOOL) -quiet -V NWOS19 -o build/nwdisketteos.iso \
+		-b nwdisketteos.img -c boot.catalog \
+		build/iso
+	@echo "ISO: build/nwdisketteos.iso"
+
+run: all
+	./run_vm.sh
+
+clean:
+	rm -rf build *.o *.bin *.elf

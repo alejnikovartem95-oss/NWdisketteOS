@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NWdisketteOS (VM)
+Comment=Запуск NWdisketteOS в эмуляторе QEMU
+Exec=/home/art/nwdisketteos/run_vm.sh
+Icon=media-floppy
+Terminal=false
+Categories=System;Emulator;
