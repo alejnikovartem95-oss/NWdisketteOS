@@ -580,7 +580,7 @@ void term_exec_str(const char *input, int from_script) {
     } else if (k_streq(cmd, "info")) {
         char out[TERM_MAX_COLS + 1];
         term_put("System information", TC_AMBER);
-        term_put("  OS      : NWdisketteOS 1.9 (nwsh)", TC_TEXT);
+        term_put("  OS      : NWdisketteOS v1.0 (nwsh)", TC_TEXT);
         term_put("  CPU     : 32-bit x86 protected mode (Pentium class)", TC_TEXT);
         out[0] = 0; k_append(out, "  Video   : ");
         k_append_uint(out, (uint32_t)g_fb_w); k_append_ch(out, 'x'); k_append_uint(out, (uint32_t)g_fb_h);
@@ -983,10 +983,10 @@ void term_exec_str(const char *input, int from_script) {
         const block_dev_t *dst = block_get(BLK_HDD0);
         term_put("NWFS clone dry-run (no write):", TC_AMBER);
         if (src) { char o[80]; o[0]=0; k_append(o,"  SRC: "); k_append(o, src->name); k_append(o, src->present?" present":" missing"); k_append(o," sectors="); k_append_uint(o, src->sector_count); term_put(o, TC_DIM); }
-        if (dst) { char o[80]; o[0]=0; k_append(o,"  DST: "); k_append(o, dst->name); k_append(o, dst->present?" present":" missing (v2.0 ATA stub)"); term_put(o, TC_DIM); }
+        if (dst) { char o[80]; o[0]=0; k_append(o,"  DST: "); k_append(o, dst->name); k_append(o, dst->present?" present":" missing"); if (dst->present) { k_append(o," sectors="); k_append_uint(o, dst->sector_count); } term_put(o, TC_DIM); }
         r = nwfs_clone(BLK_FDD0, BLK_HDD0, 1, report, (int)sizeof(report));
         term_put(report[0]?report:"clone_test: no report", (r>=0)?TC_GREEN:TC_RED);
-        term_put("Note: dry-run compares source CRCs; HDD0 stub may be unavailable.", TC_DIM);
+        term_put("Note: dry-run compares source/destination sectors (no writes).", TC_DIM);
     } else if (k_streq(cmd, "hddinfo")) {
         const block_dev_t *hd = block_get(BLK_HDD0);
         char out[TERM_MAX_COLS + 1];
@@ -1261,7 +1261,7 @@ void term_exec_str(const char *input, int from_script) {
         else if (net_dns(arg, &ip, 3000)) { net_format_ip(ip, ips); out[0]=0; k_append(out,arg); k_append(out," -> "); k_append(out,ips); term_put(out, TC_GREEN); }
         else term_put("DNS: no answer / timeout", TC_RED);
     } else if (k_streq(cmd, "about")) {
-        term_put("NWdisketteOS 1.9 - a tiny 32-bit OS that boots from one 1.44 MB floppy.", TC_TEXT);
+        term_put("NWdisketteOS v1.0 - a tiny 32-bit OS that boots from one 1.44 MB floppy.", TC_TEXT);
         term_put("No libc, no VM: just a kernel, a VESA framebuffer and nwsh.", TC_TEXT);
     } else if (k_streq(cmd, "div0")) {
         volatile uint32_t z = 0; volatile uint32_t x = 1; x = x / z; (void)x;

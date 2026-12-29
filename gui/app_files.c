@@ -10,7 +10,7 @@ typedef struct { const char *name; int size; const char *kind; const char *conte
 static const DiskFile DISK_FILES[FILE_COUNT] = {
     { "AUTOEXEC.BAT", 128, "BAT", "@ECHO OFF\nPROMPT $P$G\nSET NWOS=1.9\nLOAD HIGH NWMOUSE.SYS\nNWOS SHELL A:\\\n" },
     { "CONFIG.SYS", 96, "SYS", "FILES=30\nBUFFERS=20\nDEVICE=A:\\NWMOUSE.SYS\nSHELL=A:\\COMMAND.COM\n" },
-    { "README.TXT", 256, "TXT", "NWdisketteOS 1.9\nTiny 32-bit OS on 1.44MB floppy.\nTry: help, ls, net, ping, beep, div0.\n" },
+    { "README.TXT", 256, "TXT", "NWdisketteOS v1.0\nTiny 32-bit OS on 1.44MB floppy.\nTry: help, ls, net, ping, beep, div0.\n" },
     { "NWOS.BIN", 26112, "BIN", 0 },
     { "NWOS.OVL", 8192, "OVL", 0 },
     { "COMMAND.COM", 4096, "COM", 0 }

@@ -1,4 +1,4 @@
-; NWdisketteOS stage2 v1.9
+; NWdisketteOS stage2 v1.0
 ; Loads kernel to 0x100000, sets VBE/Dispi, enters PM.
 [BITS 16]
 [ORG 0x8000]

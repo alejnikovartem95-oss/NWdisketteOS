@@ -80,7 +80,7 @@ void screensaver_run(void){
                 sx[i] = (uint16_t)(sx[i] + sp[i]);
                 if(sx[i] >= g_sw){ sx[i]=0; sy[i]=(uint16_t)(ss_rnd(&seed)% (g_sh?g_sh:200)); sp[i]=1+(ss_rnd(&seed)%3); }
             }
-            draw_text_t(g_sw/2-72, g_sh-24, "NWdisketteOS v1.9", 0x607080, 1);
+            draw_text_t(g_sw/2-72, g_sh-24, "NWdisketteOS v1.0", 0x607080, 1);
         }
         swap_buffers();
         wait_ms(30);

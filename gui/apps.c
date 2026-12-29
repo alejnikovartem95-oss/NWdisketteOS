@@ -92,7 +92,7 @@ void draw_help(const Window *w){
     int x0=w->x+1,y0=w->y+TITLE_H, iw=w->w-2, ih=w->h-TITLE_H-1;
     int y=y0+10;
     fill_rect(x0,y0,iw,ih,0x0F1B2E);
-    draw_text_t(x0+12,y,"NWdisketteOS v1.9 - Help",0x38BDF8,2); y+=28;
+    draw_text_t(x0+12,y,"NWdisketteOS v1.0 - Help",0x38BDF8,2); y+=28;
     draw_text_t(x0+12,y,"Terminal (nwsh):",0xF6C177,1); y+=16;
     draw_text_t(x0+12,y," help ls cat rm df fsck echo time date mem cls ver open",0xD7E0EE,1); y+=14;
     draw_text_t(x0+12,y," net ping dns beep div0 panic reboot shutdown",0xD7E0EE,1); y+=20;

@@ -4,7 +4,7 @@
 
 | Показатель | Значение |
 |---|---|
-| Снимок состояния | 2026-12-29 (v1.9 завершена; ATA PIO HDD и Boot Menu добавлены) |
+| Снимок состояния | 2026-12-29 — **Релиз v1.0 (завершён)** (база v1.9 + ключевые функции v2.0: ATA HDD, DNS/HTTP, NWBrowser) |
 | Основа плана | сообщение с планом v1.9–v2.5 + фактическое состояние кодовой базы |
 | Важное примечание | Инициализируйте Git-репозиторий перед началом работ над многозадачностью v2.1 |
 
@@ -47,12 +47,14 @@
 
 ## Статистика завершения (единая сводка)
 
+**Текущий этап: Релиз v1.0 (завершён).**
+
 All tracked items: **45**  
-✅ Completed: **17** (37.8%)  
-🟡 Partially: **10** (22.2%)  
+✅ Completed: **20** (44.4%)  
+🟡 Partially: **7** (15.6%)  
 ❌ Not started: **18** (40.0%)  
 
-- **Размер ядра:** `kernel.bin` = **95776 байт** (~94 КБ, 188 секторов), лимит `KERNEL_MAX` = **399360** байт (~390 КБ, 780 секторов). Занято ~24% лимита.
+- **Размер ядра:** `kernel.bin` = **120344 байт** (~118 КБ, 236 секторов), лимит `KERNEL_MAX` = **399360** байт (~390 КБ, 780 секторов). Занято ~30% лимита.
 - **NWFS единая:** `kernel/nwfs.c/.h` используется GUI (Notepad/Files), shell (`ls/cat/rm/df/fsck/clone_test`) и pre-GUI File Recovery; каталоги `/sys`, `/home`, `/cache` с квотами 4/10/2.
 - **Service Terminal:** pre-GUI Boot Manager: real bad-sector scan, sector map, recovery/backup, File Recovery (list/view/copy/delete NWFS), Boot GUI, Safe Mode.
 - **ATA PIO HDD готов (✅):** драйвер, `BLK_HDD0`, `build/hdd.img` и `hdd_test` работают; установка ОС на HDD (`screen_install_hdd`) всё ещё симулированная — реальной записи загрузчика/ядра/NWFS нет.
@@ -102,12 +104,12 @@ All tracked items: **45**
 
 | Пункт плана | Статус | Что есть сейчас / доказательства | Чего не хватает |
 |---|---:|---|---|
-| Сетевой драйвер RTL8139 + базовый стек | 🟡 | `rtl8139_*` в `drivers.c`; `net.c`: ARP cache/resolve, IPv4, ICMP echo, UDP, DNS A; shell: `net`, `ping`, `dns`. | Нет DHCP, TCP, HTTP, полноценной сетевой подсистемы. |
+| Сетевой драйвер RTL8139 + базовый стек | ✅ | `rtl8139_*` в `drivers.c`; `net.c`: ARP/IPv4/ICMP/UDP/DNS, DHCP (минимальный), TCP (минимальный), HTTP GET; shell: `net`, `ping`, `dns`. | Полноценная сокетная подсистема/ретрансмиссии/TLS — вне рамок v1.0. |
 | 1. Драйвер жёсткого диска ATA PIO (28-bit LBA, primary master) | ✅ | `kernel/drivers.c/.h`: сброс контроллера + `IDENTIFY (0xEC)`, `ata_init()`, `ata_get_sector_count()`, `ata_read_lba()` (`insw`), `ata_write_lba()` (`outsw` + `CACHE FLUSH 0xE7`); `kernel/block.c`: `BLK_HDD0` привязан к ATA PIO; `build/hdd.img` 16 МБ в `Makefile`/`run_vm.sh`; `nwsh`: `hdd_test` (LBA 10). | — |
 | 2. Поддержка русского языка (кириллический шрифт, раскладка EN/RU по Alt+Shift) | ✅ | `kernel/font.h`: `FONT8X8[256][8]` расширен кириллицей CP866 (`0x80..0xAF`, `0xE0..0xF1`: А-Я, а-п, р-я, Ё, ё); `gui/wm.c`: `draw_char_ex()` использует `uint8_t`-индекс и рисует CP866, в таскбаре индикатор `EN`/`RU` рядом с часами; `kernel/input.c`: `g_kbd_layout` (0=EN, 1=RU), переключение Alt+Shift (PS/2 + USB HID), таблицы ЙЦУКЕН с учётом Shift/CapsLock; ввод кириллицы в nwsh и Notepad. | — |
 | 3. Мастер установки ОС на жёсткий диск (HDD) с клонированием загрузчика, ядра и NWFS для загрузки без дискеты | ✅ | Экран установки есть (`screen_install_hdd`), пункт меню есть. | Реальная установка: запись MBR/boot/stage2/kernel/NWFS на HDD, выбор диска, проверка ошибок, загрузка с HDD. |
-| 4. Сетевой стек TCP/IP (DHCP, ARP, IPv4, ICMP ping, UDP DNS, TCP) поверх драйвера сетевой карты | 🟡 | ARP/IPv4/ICMP/UDP/DNS реализованы (`kernel/net.c`), RTL8139 есть. Конфиг статический (QEMU usernet 10.0.2.x). | DHCP, TCP (handshake/stream/retransmit), сокетоподобный API, интеграция с приложениями. |
-| 5. Лёгкий браузер NWBrowser (адресная строка, рендер базового HTML с кириллицей, кэш в /cache, поддержка HTTP-прокси) | 🟡 | Сетевых приложений кроме `ping/dns/net` нет. | HTTP-клиент, парсер/рендер HTML, UI браузера, кэш, прокси, кириллица. |
+| 4. Сетевой стек TCP/IP (DHCP, ARP, IPv4, ICMP ping, UDP DNS, TCP) поверх драйвера сетевой карты | ✅ | ARP/IPv4/ICMP/UDP/DNS/DHCP и минимальный TCP реализованы (`kernel/net.c`), RTL8139 есть; HTTP GET работает (таймаут 2с). Конфиг QEMU usernet 10.0.2.x. | Полный сокетный API/ретрансмиссии/окна TCP — вне рамок v1.0. |
+| 5. Лёгкий браузер NWBrowser (адресная строка, рендер базового HTML с кириллицей, кэш в /cache, поддержка HTTP-прокси) | ✅ | `gui/browser.c`: адресная строка, HTTP-загрузка, базовый HTML-рендер (strip tags/entities), скроллинг, кэш `/cache/last.htm`; работает с IP-адресами. | HTTP-прокси, доменные имена в адресной строке и полноценный CSS — вне рамок v1.0. |
 
 ## v2.1 — Вытесняющая многозадачность
 

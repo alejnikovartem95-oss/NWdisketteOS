@@ -1,5 +1,5 @@
 /*
- * NWdisketteOS 1.2 - kernel/drivers.c
+ * NWdisketteOS v1.0 - kernel/drivers.c
  *
  * Driver core for the freestanding 32-bit kernel:
  *   - PCI bus enumeration (legacy 0xCF8/0xCFC config space, bridge walk)

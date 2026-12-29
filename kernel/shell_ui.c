@@ -103,7 +103,7 @@ void term_add_history(const char *cmd) {
 
 static void term_banner(void) {
     term_put("+-------------------------------------------------------+", TC_ACCENT);
-    term_put("|  NWdisketteOS 1.9  -  nwsh terminal                   |", TC_CYAN);
+    term_put("|  NWdisketteOS v1.0 -  nwsh terminal                   |", TC_CYAN);
     term_put("+-------------------------------------------------------+", TC_ACCENT);
     term_put("Type 'help' for commands. TAB completes, Up/Down = history.", TC_DIM);
     term_put("", TC_TEXT);

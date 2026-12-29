@@ -83,7 +83,7 @@ iso: img
 	@if [ -z "$(ISO_TOOL)" ]; then echo "ERROR: genisoimage/mkisofs/xorrisofs not found"; exit 1; fi
 	mkdir -p build/iso
 	cp build/nwdisketteos.img build/iso/nwdisketteos.img
-	$(ISO_TOOL) -quiet -V NWOS19 -o build/nwdisketteos.iso \
+	$(ISO_TOOL) -quiet -V NWOS10 -o build/nwdisketteos.iso \
 		-b nwdisketteos.img -c boot.catalog \
 		build/iso
 	@echo "ISO: build/nwdisketteos.iso"

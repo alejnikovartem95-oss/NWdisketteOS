@@ -193,7 +193,7 @@ void desktop_draw_wallpaper(void) {
     {
         uint32_t wc = (g_theme==2)?0x0A5A2A:((g_theme==1)?0x2E6B3A:0x2E6B93);
         draw_text_t(g_sw - 12 - 12 * 8, g_sh - 36 - 22, "NWdisketteOS", wc, 1);
-        draw_text_t(g_sw - 12 - 4 * 8, g_sh - 36 - 34, "v1.9", wc, 1);
+        draw_text_t(g_sw - 12 - 4 * 8, g_sh - 36 - 34, "v1.0", wc, 1);
     }
 }
 

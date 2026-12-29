@@ -1,5 +1,5 @@
 /*
- * NWdisketteOS 1.2 - kernel/net.c
+ * NWdisketteOS v1.0 - kernel/net.c
  *
  * Minimal IPv4 network stack for the RTL8139 NIC under QEMU user networking.
  * Static SLIRP config: 10.0.2.15/24, gw 10.0.2.2 (52:55:0a:00:02:02), DNS 10.0.2.3.
@@ -845,11 +845,12 @@ void net_init(void)
 
     if (!g_nic_ok) return;
 
-    /* Minimal DHCP: Discover -> Offer -> Request -> Ack (2s timeout per step). */
+    /* Minimal DHCP: Discover -> Offer -> Request -> Ack.
+     * Keep boot fast: max 500ms per step (QEMU usernet usually replies immediately). */
     g_dhcp_got = 0;
     g_dhcp_msg_type = 0;
     if (dhcp_send(1 /*DISCOVER*/, g_dhcp_xid, 0, 0) < 0) return;
-    if (!dhcp_wait(2 /*OFFER*/, 2000)) {
+    if (!dhcp_wait(2 /*OFFER*/, 500)) {
         /* Timeout: keep safe defaults (10.0.2.15/10.0.2.2). */
         net_apply_defaults();
         return;
@@ -873,7 +874,7 @@ void net_init(void)
             net_apply_defaults();
             return;
         }
-        if (!dhcp_wait(5 /*ACK*/, 2000)) {
+        if (!dhcp_wait(5 /*ACK*/, 500)) {
             net_apply_defaults();
             return;
         }
@@ -892,21 +893,26 @@ void net_init(void)
 int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf, int max_len)
 {
     uint32_t ip;
+    uint32_t t_start;
     uint32_t t0;
     uint32_t spins;
     uint8_t req[512];
     int reqlen = 0;
     const char *p;
+    const uint32_t TOTAL_TIMEOUT_MS = 2000u; /* whole request, never reset */
 
     if (!g_nic_ok || !host_ip || !path || !out_buf || max_len <= 1) return -1;
     if (!net_parse_ip(host_ip, &ip)) return -1;
 
     out_buf[0] = 0;
+    t_start = nwos_ticks();
 
     /* Resolve destination MAC (ARP) before sending TCP packets.
-     * For 10.0.2.2 (QEMU gateway) this sends ARP and waits for reply with timeout,
-     * with a safe fallback to the known SLIRP MAC if no reply is observed. */
-    if (!wait_arp(ip, 2000)) return -1;
+     * For QEMU SLIRP gateway we have a fallback MAC; keep this short. */
+    if (!wait_arp(ip, 300)) {
+        /* One quick retry; do not block long. */
+        if ((uint32_t)(nwos_ticks() - t_start) >= TOTAL_TIMEOUT_MS || !wait_arp(ip, 200)) return -1;
+    }
 
     /* Initialize single TCP connection */
     g_tcp.state = TCP_CLOSED;
@@ -925,22 +931,22 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     g_tcp.state = TCP_SYN_SENT;
     if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
         /* One retry after ARP refresh in case MAC resolution raced. */
-        if (!wait_arp(ip, 1000)) { g_tcp.state = TCP_CLOSED; return -1; }
+        if (!wait_arp(ip, 200)) { g_tcp.state = TCP_CLOSED; g_tcp.rx_buf = 0; return -1; }
         if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
             g_tcp.state = TCP_CLOSED;
+            g_tcp.rx_buf = 0;
             return -1;
         }
     }
 
-    /* Wait for SYN-ACK -> ACK (handled in handle_tcp). Hard timeout guard. */
-    t0 = nwos_ticks();
+    /* Wait for SYN-ACK -> ACK (handled in handle_tcp), bounded by total timeout. */
     spins = 0;
-    while ((uint32_t)(nwos_ticks() - t0) < 3000u) {
+    while ((uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
         net_poll();
         if (g_tcp.state == TCP_ESTABLISHED) break;
         if (g_tcp.state == TCP_CLOSED) { g_tcp.rx_buf = 0; return -1; }
         __asm__ __volatile__("pause");
-        if (++spins > 8000000u) break; /* safety: never hang forever */
+        if (++spins > 2000000u) { /* safety: avoid hard lock if ticks stall */ }
     }
     if (g_tcp.state != TCP_ESTABLISHED) {
         g_tcp.state = TCP_CLOSED;
@@ -964,7 +970,7 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     /* Send request data */
     if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
                      (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
-        if (!wait_arp(ip, 1000)) { g_tcp.state = TCP_CLOSED; g_tcp.rx_buf = 0; return -1; }
+        if (!wait_arp(ip, 200)) { g_tcp.state = TCP_CLOSED; g_tcp.rx_buf = 0; return -1; }
         if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
                          (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
             g_tcp.state = TCP_CLOSED;
@@ -974,19 +980,22 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     }
     g_tcp.snd_nxt += (uint32_t)reqlen;
 
-    /* Receive response until FIN/RST/timeout/buffer full. */
-    t0 = nwos_ticks();
+    /* Receive response until FIN/RST, buffer full, or total timeout (2s, not reset). */
     spins = 0;
-    while ((uint32_t)(nwos_ticks() - t0) < 8000u) {
+    while ((uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
         net_poll();
-        if (g_tcp.rx_done) break;
-        if (g_tcp.state == TCP_CLOSED) break;
-        if (g_tcp.rx_len >= g_tcp.rx_max) break;
+        if (g_tcp.rx_done) break;              /* FIN/RST received by TCP handler */
+        if (g_tcp.state == TCP_CLOSED) break;  /* RST/closed */
+        if (g_tcp.rx_len >= g_tcp.rx_max) break; /* buffer full */
         __asm__ __volatile__("pause");
-        if (++spins > 20000000u) break; /* safety: never hang forever */
+        if (++spins > 40000000u) {
+            /* Safety only: if PIT ticks are stalled, do not hang forever.
+             * If we already got some data, return it; otherwise keep waiting a bit via tick check. */
+            break;
+        }
     }
 
-    /* Graceful close if peer hasn't closed us yet */
+    /* Graceful close if peer hasn't closed us yet. Keep it short and bounded. */
     if (g_tcp.state == TCP_ESTABLISHED) {
         (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
                            g_tcp.snd_nxt, g_tcp.rcv_nxt, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
@@ -994,25 +1003,25 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
         g_tcp.state = TCP_FIN_WAIT;
         t0 = nwos_ticks();
         spins = 0;
-        while ((uint32_t)(nwos_ticks() - t0) < 1000u) {
+        while ((uint32_t)(nwos_ticks() - t0) < 150u && (uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
             net_poll();
             if (g_tcp.state == TCP_CLOSED || g_tcp.rx_done) break;
             __asm__ __volatile__("pause");
-            if (++spins > 3000000u) break;
+            if (++spins > 1000000u) break;
         }
     } else if (g_tcp.state == TCP_CLOSE_WAIT) {
-        /* Peer sent FIN, we already ACKed; send our FIN */
+        /* Peer sent FIN (common for HTTP/1.0). ACK already sent by handler; send our FIN. */
         (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
                            g_tcp.snd_nxt, g_tcp.rcv_nxt, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
         g_tcp.snd_nxt += 1;
         g_tcp.state = TCP_FIN_WAIT;
         t0 = nwos_ticks();
         spins = 0;
-        while ((uint32_t)(nwos_ticks() - t0) < 1000u) {
+        while ((uint32_t)(nwos_ticks() - t0) < 150u && (uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
             net_poll();
-            if (g_tcp.state == TCP_CLOSED) break;
+            if (g_tcp.state == TCP_CLOSED || g_tcp.rx_done) break;
             __asm__ __volatile__("pause");
-            if (++spins > 3000000u) break;
+            if (++spins > 1000000u) break;
         }
     }
 

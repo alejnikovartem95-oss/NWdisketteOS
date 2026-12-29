@@ -552,7 +552,7 @@ void desktop_draw_start_menu(void) {
     fill_rect(x + 23, y + 11, 9, 9, 0x4DAA4A);
     fill_rect(x + 13, y + 21, 9, 9, 0x3B82F6);
     fill_rect(x + 23, y + 21, 9, 9, 0xF2C14E);
-    draw_text_t(x + 46, y + 14, "NWdisketteOS 1.9", 0xFFFFFF, 1);
+    draw_text_t(x + 46, y + 14, "NWdisketteOS v1.0", 0xFFFFFF, 1);
     draw_text_t(x + 46, y + 26, "Floppy OS", 0xD7E8FF, 1);
     fill_rect(x + 1, y + 44, lw, h - 44 - 34, 0xF6F8FC);
     fill_rect(rx, y + 44, rw - 1, h - 44 - 34, 0xD7E6F8);

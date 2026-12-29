@@ -109,5 +109,5 @@ exec qemu-system-i386 "${ACCEL[@]}" \
     -usb \
     -device rtl8139,netdev=n0 \
     -netdev user,id=n0 \
-    -name "NWdisketteOS 1.9" \
+    -name "NWdisketteOS v1.0" \
     "$@"
