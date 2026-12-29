@@ -379,14 +379,13 @@ void draw_bevel_edge(int x, int y, int w, int h, uint32_t light, uint32_t dark) 
     fill_rect(x + w - 1, y, 1, h, dark);
 }
 static int g_wm_click_latched = 0;
-/* Edge-detect left press once per physical click across wm.c fallback hooks. */
+/* Edge-detect left press once per physical click.
+ * desktop_loop updates g_prev_mouse_buttons at end of loop; draw runs before that. */
 static int wm_left_press_edge(void) {
-    int pressed = (g_mouse_buttons & 1);
-    if (!pressed) { g_wm_click_latched = 0; return 0; }
-    if ((g_prev_mouse_buttons & 1) == 0 && !g_wm_click_latched) return 1;
-    return 0;
+    (void)g_wm_click_latched;
+    return (g_mouse_buttons & 1) && !(g_prev_mouse_buttons & 1);
 }
-static void wm_left_press_consume(void) { g_wm_click_latched = 1; g_mode_changed = 1; }
+static void wm_left_press_consume(void) { g_mode_changed = 1; }
 
 static void win_btn_rects(const Window *w, int *x_close, int *x_max, int *x_min, int *by) {
     *by = w->y + 4;
@@ -395,43 +394,12 @@ static void win_btn_rects(const Window *w, int *x_close, int *x_max, int *x_min,
     *x_min = w->x + w->w - 68;
 }
 int win_btn_hit(const Window *w, int mx, int my) {
-    int xc, xm, xn, by, hit = 0;
-    int idx;
+    int xc, xm, xn, by;
     win_btn_rects(w, &xc, &xm, &xn, &by);
-    if (point_in_rect(mx, my, xc, by, 18, 18)) hit = 1;
-    else if (point_in_rect(mx, my, xm, by, 18, 18)) hit = 2;
-    else if (point_in_rect(mx, my, xn, by, 18, 18)) hit = 3;
-
-    /*
-     * Act on left-button press edge here as a defensive fallback.
-     * The main click handler may be stubbed in some builds, but the
-     * window-manager close/min/max buttons must still work.
-     */
-    if (hit > 0 && wm_left_press_edge()) {
-        idx = (int)(w - g_windows);
-        if (idx >= 0 && idx < g_win_count && g_windows[idx].used) {
-            wm_left_press_consume();
-            /* ensure this top window is focused before acting */
-            if (g_focus != idx) win_focus(idx);
-            if (hit == 1) {
-                /* close active/top window */
-                win_close(g_focus);
-                return 0;
-            } else if (hit == 2) {
-                if (g_focus >= 0 && g_focus < g_win_count)
-                    win_toggle_max(&g_windows[g_focus]);
-                return 2;
-            } else if (hit == 3) {
-                if (g_focus >= 0 && g_focus < g_win_count) {
-                    g_windows[g_focus].minimized = 1;
-                    win_refocus_top();
-                    g_drag = 0;
-                }
-                return 3;
-            }
-        }
-    }
-    return hit;
+    if (point_in_rect(mx, my, xc, by, 18, 18)) return 1;
+    if (point_in_rect(mx, my, xm, by, 18, 18)) return 2;
+    if (point_in_rect(mx, my, xn, by, 18, 18)) return 3;
+    return 0;
 }
 
 static const char *win_display_title(const Window *w) {
@@ -555,51 +523,17 @@ static void wm_start_activate(int item) {
 
 int start_item_at(int mx, int my) {
     int x = start_menu_x(), y = start_menu_y(), w = start_menu_w(), h = start_menu_h();
-    int iy, i, lw, rw, rx, by, item = -1;
-
+    int iy, i, lw, rw, rx, by;
     if (!g_start_open) return -1;
-
+    if (!point_in_rect(mx, my, x, y, w, h)) return -1;
     lw = 200; rw = w - lw; rx = x + lw; iy = y + 44 + 8;
-    if (!point_in_rect(mx, my, x, y, w, h)) {
-        item = -1;
-    } else {
-        for (i = 0; i < SM_L; i++) { if (point_in_rect(mx, my, x + 6, iy, lw - 12, 26)) { item = i; break; } iy += 28; }
-        if (item < 0) {
-            iy = y + 44 + 8;
-            for (i = 0; i < SM_R; i++) { if (point_in_rect(mx, my, rx + 6, iy, rw - 12, 26)) { item = SM_L + i; break; } iy += 28; }
-        }
-        if (item < 0) {
-            by = y + h - 30;
-            if (point_in_rect(mx, my, x + w - 170, by, 74, 24)) item = SM_L + SM_R;
-            else if (point_in_rect(mx, my, x + w - 86, by, 78, 24)) item = SM_L + SM_R + 1;
-            else item = -2;
-        }
-    }
-
-    /* Fallback action: main click handler is stubbed in shell.c in this build. */
-    if (wm_left_press_edge()) {
-        if (item >= 0) {
-            wm_left_press_consume();
-            wm_start_activate(item);
-            return -1;
-        }
-        /* click on Start button toggles menu; click outside closes it */
-        if (point_in_rect(mx, my, 8, g_sh - 30, 54, 24)) {
-            wm_left_press_consume();
-            g_start_open = 0;
-            g_start_hover = -1;
-            return -1;
-        }
-        if (item == -1) {
-            wm_left_press_consume();
-            g_start_open = 0;
-            g_start_hover = -1;
-            return -1;
-        }
-        /* item == -2 means inside menu but not on actionable row: keep menu open */
-    }
-
-    return item;
+    for (i = 0; i < SM_L; i++) { if (point_in_rect(mx, my, x + 6, iy, lw - 12, 26)) return i; iy += 28; }
+    iy = y + 44 + 8;
+    for (i = 0; i < SM_R; i++) { if (point_in_rect(mx, my, rx + 6, iy, rw - 12, 26)) return SM_L + i; iy += 28; }
+    by = y + h - 30;
+    if (point_in_rect(mx, my, x + w - 170, by, 74, 24)) return SM_L + SM_R;
+    if (point_in_rect(mx, my, x + w - 86, by, 78, 24)) return SM_L + SM_R + 1;
+    return -2;
 }
 
 void desktop_draw_start_menu(void) {
@@ -741,13 +675,21 @@ static void wm_fallback_handle_click(void) {
     last_click_x = mx;
     last_click_y = my;
 
-    /* Start menu open: start_item_at hook should handle most cases. */
+    /* Start menu open */
     if (g_start_open) {
-        (void)start_item_at(mx, my);
-        if (!wm_left_press_edge()) return; /* consumed by start_item_at hook */
+        int item = start_item_at(mx, my);
         wm_left_press_consume();
-        g_start_open = 0;
-        g_start_hover = -1;
+        if (item >= 0) {
+            wm_start_activate(item);
+        } else if (point_in_rect(mx, my, 8, g_sh - 30, 54, 24)) {
+            g_start_open = 0;
+            g_start_hover = -1;
+        } else if (item == -2) {
+            /* inside menu but not on actionable row: keep menu open */
+        } else {
+            g_start_open = 0;
+            g_start_hover = -1;
+        }
         return;
     }
 
@@ -805,7 +747,29 @@ static void wm_fallback_handle_click(void) {
         if (g_focus < 0 || g_focus >= g_win_count) return;
         w = &g_windows[g_focus];
 
-        /* title bar: start drag (buttons were already handled by hover hook) */
+        /* [X] close button: only at start of active-window branch, no other clicks blocked */
+        if (w->used == 1) {
+            int xc, xm2, xn2, by2;
+            win_btn_rects(w, &xc, &xm2, &xn2, &by2);
+            if (point_in_rect(mx, my, xc, by2, 18, 18)) {
+                win_close(g_focus);
+                g_drag = 0;
+                return;
+            }
+            if (point_in_rect(mx, my, xm2, by2, 18, 18)) {
+                win_toggle_max(&g_windows[g_focus]);
+                g_drag = 0;
+                return;
+            }
+            if (point_in_rect(mx, my, xn2, by2, 18, 18)) {
+                g_windows[g_focus].minimized = 1;
+                win_refocus_top();
+                g_drag = 0;
+                return;
+            }
+        }
+
+        /* title bar: start drag */
         if (point_in_rect(mx, my, w->x, w->y, w->w, TITLE_H)) {
             if (!w->maximized) {
                 g_drag = 1;
