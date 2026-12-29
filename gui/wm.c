@@ -385,7 +385,7 @@ static int wm_left_press_edge(void) {
     (void)g_wm_click_latched;
     return (g_mouse_buttons & 1) && !(g_prev_mouse_buttons & 1);
 }
-static void wm_left_press_consume(void) { g_mode_changed = 1; }
+static void wm_left_press_consume(void) { /* click consumed by fallback handler */ }
 
 static void win_btn_rects(const Window *w, int *x_close, int *x_max, int *x_min, int *by) {
     *by = w->y + 4;
