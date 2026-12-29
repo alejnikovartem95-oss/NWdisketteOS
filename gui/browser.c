@@ -355,15 +355,26 @@ static void br_load_url(void)
     }
 
     memset(g_br_raw, 0, sizeof(g_br_raw));
-    n = http_get(host, port, path, g_br_raw, (int)sizeof(g_br_raw));
+    n = http_get(host, port, path, g_br_raw, (int)sizeof(g_br_raw) - 1);
     if (n < 0) {
-        br_set_status("HTTP error: connection failed");
-        br_build_lines_from_text("Failed to load page.\nCheck network / QEMU usernet.\nDefault: 10.0.2.2:8080/index.html", 90);
+        br_set_status("Connection timeout / HTTP error");
+        br_build_lines_from_text("Failed to load page (connection timeout / HTTP error).\n"
+                                 "Check that QEMU user networking is active and host serves:\n"
+                                 "  10.0.2.2:8080/index.html or /ROADMAP.md\n"
+                                 "Try: python3 -m http.server 8080 --bind 127.0.0.1",
+                                 240);
         g_br_scroll = 0;
         return;
     }
 
     g_br_raw[n] = 0;
+    if (n == 0) {
+        br_set_status("HTTP error: empty response");
+        br_build_lines_from_text("Server connected but returned an empty response.", 49);
+        g_br_scroll = 0;
+        return;
+    }
+
     /* Save last loaded page to /cache/last.htm (truncate to NWFS max) */
     {
         const char *body = br_find_body(g_br_raw, n);

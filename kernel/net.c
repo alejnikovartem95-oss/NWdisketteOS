@@ -131,11 +131,22 @@ static void arp_cache_put(uint32_t ip, const uint8_t mac[6]) {
     if (ip == CFG_GW) { for (i = 0; i < 6; i++) gw_mac[i] = mac[i]; gw_mac_known = 1; }
 }
 
-static const uint8_t *arp_lookup(uint32_t ip) {
+static const uint8_t *arp_cache_lookup(uint32_t ip) {
     int i;
     if (((ip ^ CFG_IP) & CFG_MASK) != 0) ip = CFG_GW; /* off-link -> gateway */
     for (i = 0; i < 8; i++) if (arp_cache[i].used && arp_cache[i].ip == ip) return arp_cache[i].mac;
-    if (ip == CFG_GW && gw_mac_known) return gw_mac;
+    return 0;
+}
+
+static const uint8_t *arp_lookup(uint32_t ip) {
+    const uint8_t *m = arp_cache_lookup(ip);
+    if (m) return m;
+    /* Fallback to preconfigured gateway MAC (QEMU SLIRP) to avoid hard hangs
+     * when ARP is unavailable. Real ARP resolution is attempted by wait_arp(). */
+    {
+        uint32_t target = (((ip ^ CFG_IP) & CFG_MASK) != 0) ? CFG_GW : ip;
+        if (target == CFG_GW && gw_mac_known) return gw_mac;
+    }
     return 0;
 }
 
@@ -484,21 +495,43 @@ void net_poll(void) {
 
 static void delay_poll(uint32_t ms) {
     uint32_t t0 = nwos_ticks();
+    uint32_t spins = 0;
     while ((uint32_t)(nwos_ticks() - t0) < ms) {
         net_poll();
         __asm__ __volatile__("pause");
+        /* Safety guard: never hang forever even if PIT ticks do not advance. */
+        if (++spins > 4000000u) break;
     }
 }
 
 static int wait_arp(uint32_t ip, int timeout_ms) {
     uint32_t t0 = nwos_ticks();
     uint32_t target = (((ip ^ CFG_IP) & CFG_MASK) != 0) ? CFG_GW : ip;
+    uint32_t spins = 0;
+    int have_fallback = 0;
+
+    /* Prefer real ARP resolution when not already in cache. */
+    if (arp_cache_lookup(ip)) return 1;
+
+    /* If this is the gateway (or off-link routed via gateway) and we have a
+     * preconfigured MAC (QEMU SLIRP), keep it as fallback but still try ARP. */
+    if (target == CFG_GW && gw_mac_known) have_fallback = 1;
+
     while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
-        if (arp_lookup(ip)) return 1;
+        if (arp_cache_lookup(ip)) return 1;
         arp_send(1, bcast_mac, target);
         delay_poll(100);
+        if (++spins > 40u) break; /* hard iteration cap (~4s worst case) */
     }
-    return arp_lookup(ip) != 0;
+
+    if (arp_cache_lookup(ip)) return 1;
+
+    /* Fallback for QEMU usernet gateway if ARP reply was not observed. */
+    if (have_fallback) {
+        arp_cache_put(target, gw_mac);
+        return 1;
+    }
+    return 0;
 }
 
 int net_ping(uint32_t ip, uint16_t seq, int timeout_ms, int *rtt_ms, int *ttl) {
@@ -524,14 +557,18 @@ int net_ping(uint32_t ip, uint16_t seq, int timeout_ms, int *rtt_ms, int *ttl) {
         if (ip_send(ip, 1, pkt, 56) < 0) return 0;
     }
     t0 = nwos_ticks();
-    while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
-        net_poll();
-        if (g_ping_got) {
-            if (rtt_ms) *rtt_ms = (int)((uint32_t)nwos_ticks() - start);
-            if (ttl) *ttl = 64; /* QEMU/usernet doesn't expose real TTL here */
-            return 1;
+    {
+        uint32_t spins = 0;
+        while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+            net_poll();
+            if (g_ping_got) {
+                if (rtt_ms) *rtt_ms = (int)((uint32_t)nwos_ticks() - start);
+                if (ttl) *ttl = 64; /* QEMU/usernet doesn't expose real TTL here */
+                return 1;
+            }
+            __asm__ __volatile__("pause");
+            if (++spins > 8000000u) break;
         }
-        __asm__ __volatile__("pause");
     }
     return 0;
 }
@@ -613,14 +650,18 @@ int net_dns(const char *name, uint32_t *ip, int timeout_ms) {
     }
 
     t0 = nwos_ticks();
-    while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
-        net_poll();
-        if (g_dns_got) {
-            if (g_dns_result_ip == 0) return 0;
-            *ip = g_dns_result_ip;
-            return 1;
+    {
+        uint32_t spins = 0;
+        while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+            net_poll();
+            if (g_dns_got) {
+                if (g_dns_result_ip == 0) return 0;
+                *ip = g_dns_result_ip;
+                return 1;
+            }
+            __asm__ __volatile__("pause");
+            if (++spins > 8000000u) break;
         }
-        __asm__ __volatile__("pause");
     }
     return 0;
 }
@@ -629,6 +670,7 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
 {
     uint32_t ip;
     uint32_t t0;
+    uint32_t spins;
     uint8_t req[512];
     int reqlen = 0;
     const char *p;
@@ -637,7 +679,11 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     if (!net_parse_ip(host_ip, &ip)) return -1;
 
     out_buf[0] = 0;
-    if (!wait_arp(ip, 1500)) return -1;
+
+    /* Resolve destination MAC (ARP) before sending TCP packets.
+     * For 10.0.2.2 (QEMU gateway) this sends ARP and waits for reply with timeout,
+     * with a safe fallback to the known SLIRP MAC if no reply is observed. */
+    if (!wait_arp(ip, 2000)) return -1;
 
     /* Initialize single TCP connection */
     g_tcp.state = TCP_CLOSED;
@@ -645,7 +691,7 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     g_tcp.rport = port;
     g_tcp.lport = (uint16_t)(40000u + (uint16_t)(nwos_ticks() & 0x3FFFu));
     if (g_tcp.lport < 1024) g_tcp.lport = 40000;
-    g_tcp.snd_nxt = 0x12345678u ^ ((uint32_t)nwos_ticks() << 8) ^ ip;
+    g_tcp.snd_nxt = 0x12345678u ^ ((uint32_t)nwos_ticks() << 8) ^ (ip ^ ((uint32_t)port << 16));
     g_tcp.rcv_nxt = 0;
     g_tcp.rx_buf = (uint8_t *)out_buf;
     g_tcp.rx_max = max_len - 1;
@@ -655,21 +701,27 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     /* 3-way handshake: SYN */
     g_tcp.state = TCP_SYN_SENT;
     if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
-        g_tcp.state = TCP_CLOSED;
-        return -1;
+        /* One retry after ARP refresh in case MAC resolution raced. */
+        if (!wait_arp(ip, 1000)) { g_tcp.state = TCP_CLOSED; return -1; }
+        if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
+            g_tcp.state = TCP_CLOSED;
+            return -1;
+        }
     }
 
-    /* Wait for SYN-ACK -> ACK (handled in handle_tcp) */
+    /* Wait for SYN-ACK -> ACK (handled in handle_tcp). Hard timeout guard. */
     t0 = nwos_ticks();
+    spins = 0;
     while ((uint32_t)(nwos_ticks() - t0) < 3000u) {
         net_poll();
         if (g_tcp.state == TCP_ESTABLISHED) break;
-        if (g_tcp.state == TCP_CLOSED && g_tcp.rx_done) return -1;
-        if (g_tcp.state == TCP_CLOSED) return -1;
+        if (g_tcp.state == TCP_CLOSED) { g_tcp.rx_buf = 0; return -1; }
         __asm__ __volatile__("pause");
+        if (++spins > 8000000u) break; /* safety: never hang forever */
     }
     if (g_tcp.state != TCP_ESTABLISHED) {
         g_tcp.state = TCP_CLOSED;
+        g_tcp.rx_buf = 0;
         return -1;
     }
 
@@ -682,30 +734,33 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
         s = " HTTP/1.0\r\nHost: ";
         for (p = s; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
         for (p = host_ip; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
-        s = "\r\nConnection: close\r\n\r\n";
+        s = "\r\nConnection: close\r\nUser-Agent: NWBrowser/1.0\r\n\r\n";
         for (p = s; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
     }
 
     /* Send request data */
     if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
                      (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
-        if (!wait_arp(ip, 800)) { g_tcp.state = TCP_CLOSED; return -1; }
+        if (!wait_arp(ip, 1000)) { g_tcp.state = TCP_CLOSED; g_tcp.rx_buf = 0; return -1; }
         if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
                          (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
             g_tcp.state = TCP_CLOSED;
+            g_tcp.rx_buf = 0;
             return -1;
         }
     }
     g_tcp.snd_nxt += (uint32_t)reqlen;
 
-    /* Receive response until FIN/RST/timeout/buffer full */
+    /* Receive response until FIN/RST/timeout/buffer full. */
     t0 = nwos_ticks();
+    spins = 0;
     while ((uint32_t)(nwos_ticks() - t0) < 8000u) {
         net_poll();
         if (g_tcp.rx_done) break;
         if (g_tcp.state == TCP_CLOSED) break;
         if (g_tcp.rx_len >= g_tcp.rx_max) break;
         __asm__ __volatile__("pause");
+        if (++spins > 20000000u) break; /* safety: never hang forever */
     }
 
     /* Graceful close if peer hasn't closed us yet */
@@ -715,10 +770,12 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
         g_tcp.snd_nxt += 1;
         g_tcp.state = TCP_FIN_WAIT;
         t0 = nwos_ticks();
+        spins = 0;
         while ((uint32_t)(nwos_ticks() - t0) < 1000u) {
             net_poll();
             if (g_tcp.state == TCP_CLOSED || g_tcp.rx_done) break;
             __asm__ __volatile__("pause");
+            if (++spins > 3000000u) break;
         }
     } else if (g_tcp.state == TCP_CLOSE_WAIT) {
         /* Peer sent FIN, we already ACKed; send our FIN */
@@ -727,10 +784,12 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
         g_tcp.snd_nxt += 1;
         g_tcp.state = TCP_FIN_WAIT;
         t0 = nwos_ticks();
+        spins = 0;
         while ((uint32_t)(nwos_ticks() - t0) < 1000u) {
             net_poll();
             if (g_tcp.state == TCP_CLOSED) break;
             __asm__ __volatile__("pause");
+            if (++spins > 3000000u) break;
         }
     }
 
