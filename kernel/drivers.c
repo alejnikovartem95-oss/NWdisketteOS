@@ -420,9 +420,15 @@ static void pci_bind_device(pci_dev_t *d) {
     if (d->vendor == 0x8086) {
         if (d->device == 0x1237) { d->label = "Intel 440FX host bridge"; d->driver = "bios"; return; }
         if (d->device == 0x7000) { d->label = "Intel PIIX3 ISA bridge"; d->driver = "bios"; return; }
-        if (d->device == 0x7010 || d->device == 0x7111) { d->label = "Intel PIIX IDE controller"; d->driver = "none (BIOS disk only)"; return; }
-        if (d->device == 0x7020 || d->device == 0x7112) { d->label = "Intel PIIX3 USB UHCI"; d->driver = "uhci"; return; }
+        if (d->device == 0x7010) { d->label = "Intel PIIX3 IDE/ATA controller"; d->driver = "none (BIOS disk only)"; return; }
+        if (d->device == 0x7111) { d->label = "Intel PIIX4 IDE/ATA controller"; d->driver = "none (BIOS disk only)"; return; }
+        if (d->device == 0x7113) { d->label = "Intel PIIX4 ACPI bridge"; d->driver = "bios"; return; }
+        if (d->device == 0x7020) { d->label = "Intel PIIX3 USB UHCI controller"; d->driver = "uhci"; return; }
+        if (d->device == 0x7112) { d->label = "Intel PIIX4 USB UHCI controller"; d->driver = "uhci"; return; }
+        if (d->device == 0x24CD) { d->label = "Intel 82801 USB UHCI controller"; d->driver = "uhci"; return; }
+        if (d->device == 0x24DD) { d->label = "Intel 82801 USB EHCI controller"; d->driver = "none (EHCI not supported)"; return; }
         if (d->device == 0x100E || d->device == 0x100F || d->device == 0x10D3) { d->label = "Intel 8254x Ethernet"; d->driver = "none"; return; }
+        if (d->device == 0x2922) { d->label = "Intel ICH9 SATA AHCI controller"; d->driver = "none"; return; }
     }
     if (d->vendor == 0x10EC) {
         if (d->device == 0x8139) { d->label = "Realtek RTL8139 Ethernet"; d->driver = "rtl8139"; return; }
@@ -438,14 +444,16 @@ static void pci_bind_device(pci_dev_t *d) {
     /* --- class based fallbacks --- */
     if (d->class_code == 0x03) {
         d->driver = "vesa-vbe";
-        if (d->vendor == 0x8086) d->label = "Intel GPU (VESA/VBE only)";
-        else if (d->vendor == 0x10DE) d->label = "NVIDIA GPU (VESA/VBE only)";
-        else if (d->vendor == 0x1002) d->label = "AMD/ATI GPU (VESA/VBE only)";
-        else d->label = "VGA compatible adapter (VESA/VBE)";
+        if (d->vendor == 0x8086) d->label = "Intel GPU (VGA, VESA/VBE only)";
+        else if (d->vendor == 0x10DE) d->label = "NVIDIA GPU (VGA, VESA/VBE only)";
+        else if (d->vendor == 0x1002) d->label = "AMD/ATI GPU (VGA, VESA/VBE only)";
+        else if (d->vendor == 0x1234) d->label = "QEMU VGA adapter (VESA/VBE)";
+        else d->label = "VGA compatible display controller (VESA/VBE)";
         return;
     }
     if (d->class_code == 0x0C && d->subclass == 0x03) {
         if (d->prog_if == 0x00) { d->label = "USB UHCI controller"; d->driver = "uhci"; }
+        else if (d->prog_if == 0x10) { d->label = "USB OHCI controller"; d->driver = "none (OHCI not supported)"; }
         else if (d->prog_if == 0x20) { d->label = "USB EHCI controller"; d->driver = "none (EHCI not supported)"; }
         else if (d->prog_if == 0x30) { d->label = "USB xHCI controller"; d->driver = "none (xHCI not supported)"; }
         else { d->label = "USB controller"; d->driver = "none"; }
@@ -453,15 +461,42 @@ static void pci_bind_device(pci_dev_t *d) {
     }
     if (d->class_code == 0x02) {
         if (d->subclass == 0x80) { d->label = "Wireless network controller"; d->driver = "none (no Wi-Fi driver)"; }
-        else { d->label = "Ethernet controller"; d->driver = "none"; }
+        else if (d->subclass == 0x00) { d->label = "Ethernet controller"; d->driver = "none"; }
+        else { d->label = "Network controller"; d->driver = "none"; }
         return;
     }
-    if (d->class_code == 0x06 && d->subclass == 0x04) { d->label = "PCI bridge"; d->driver = "bios"; return; }
-    if (d->class_code == 0x06) { d->label = "PCI host/ISA bridge"; d->driver = "bios"; return; }
-    if (d->class_code == 0x01) { d->label = "Storage controller"; d->driver = "none"; return; }
-    if (d->class_code == 0x04) { d->label = "Multimedia device"; d->driver = "none"; return; }
-    if (d->class_code == 0x07) { d->label = "Serial/COM controller"; d->driver = "none"; return; }
+    if (d->class_code == 0x06) {
+        if (d->subclass == 0x00) { d->label = "PCI host bridge"; d->driver = "bios"; return; }
+        if (d->subclass == 0x01) { d->label = "ISA bridge"; d->driver = "bios"; return; }
+        if (d->subclass == 0x04) { d->label = "PCI-to-PCI bridge"; d->driver = "bios"; return; }
+        if (d->subclass == 0x80) { d->label = "Other bridge device"; d->driver = "bios"; return; }
+        d->label = "Bridge device"; d->driver = "bios"; return;
+    }
+    if (d->class_code == 0x01) {
+        if (d->subclass == 0x01) { d->label = "IDE/ATA storage controller"; d->driver = "none (BIOS/PIO)"; return; }
+        if (d->subclass == 0x02) { d->label = "Floppy disk controller"; d->driver = "fdc"; return; }
+        if (d->subclass == 0x05) { d->label = "ATA controller (single DMA)"; d->driver = "none"; return; }
+        if (d->subclass == 0x06) {
+            if (d->prog_if == 0x01) d->label = "SATA AHCI controller";
+            else d->label = "SATA controller";
+            d->driver = "none";
+            return;
+        }
+        if (d->subclass == 0x08) { d->label = "NVMe storage controller"; d->driver = "none"; return; }
+        d->label = "Mass storage controller"; d->driver = "none"; return;
+    }
+    if (d->class_code == 0x04) {
+        if (d->subclass == 0x01) { d->label = "Multimedia audio controller (AC'97)"; d->driver = "none"; return; }
+        if (d->subclass == 0x03) { d->label = "HD Audio controller"; d->driver = "none"; return; }
+        d->label = "Multimedia controller"; d->driver = "none"; return;
+    }
+    if (d->class_code == 0x07) {
+        if (d->subclass == 0x00) { d->label = "Serial controller (16550)"; d->driver = "none"; return; }
+        d->label = "Communication controller"; d->driver = "none"; return;
+    }
     if (d->class_code == 0x0D) { d->label = "Wireless controller"; d->driver = "none (no Wi-Fi driver)"; return; }
+    if (d->class_code == 0x08) { d->label = "System peripheral"; d->driver = "bios"; return; }
+    if (d->class_code == 0x05) { d->label = "Memory controller"; d->driver = "bios"; return; }
 }
 
 static uint8_t pci_bus_seen[256];
@@ -722,7 +757,7 @@ static void usb_register_device(int port, int addr, const uint8_t *dd, const uin
         } else if (btype == 5 && blen >= 7) {
             uint8_t ep_addr = cfg[off + 2], ep_attr = cfg[off + 3];
             int ep_mps = rd16(cfg + off + 4);
-            if ((ep_attr & 3) == 3) {
+            if ((ep_attr & 3) == 3) { /* interrupt endpoint */
                 if ((ep_addr & 0x80) && !(hid_if & 1) && cur_if_class == 3 && cur_if_sub == 1 &&
                     (cur_if_proto == 1 || cur_if_proto == 2)) {
                     u.interface_num = cur_if_num;
@@ -730,19 +765,20 @@ static void usb_register_device(int port, int addr, const uint8_t *dd, const uin
                     u.ep_in = (uint8_t)(ep_addr & 0x0F);
                     u.ep_in_mps = (uint16_t)ep_mps;
                     hid_if = 1 | (cur_if_proto == 2 ? 2 : 0);
-                } else if (!(ep_addr & 0x80) && u.ep_out == 0) {
-                    u.ep_out = (uint8_t)(ep_addr & 0x0F);
                 } else if ((ep_addr & 0x80) && u.ep_in == 0 && cur_if_class == 3) {
                     u.ep_in = (uint8_t)(ep_addr & 0x0F);
                     u.ep_in_mps = (uint16_t)ep_mps;
                 }
+            } else if ((ep_attr & 3) == 2) { /* bulk endpoint */
+                if (!(ep_addr & 0x80) && u.ep_out == 0) u.ep_out = (uint8_t)(ep_addr & 0x0F);
+                if ((ep_addr & 0x80) && u.ep_in == 0) u.ep_in = (uint8_t)(ep_addr & 0x0F);
             }
         }
         off += blen;
     }
     (void)hid_kind;
 
-    if (u.dev_class == 9) {
+    if (u.dev_class == 9 || u.if_class == 9) {
         u.kind = USB_KIND_HUB; u.label = "USB hub"; u.driver = "none (hub unsupported)";
     } else if (hid_if & 1) {
         if (hid_if & 2) {
@@ -776,10 +812,16 @@ static void usb_register_device(int port, int addr, const uint8_t *dd, const uin
         u.driver = "none (needs rtw88 fw + 802.11)";
     } else if (u.if_class == 3) {
         u.kind = USB_KIND_HID; u.label = "USB HID device"; u.driver = "none";
-    } else if (u.if_class == 8) {
-        u.kind = USB_KIND_MASS_STORAGE; u.label = "USB mass storage device"; u.driver = "usb-ms";
-    } else if (u.if_class == 0xFF) {
+    } else if (u.if_class == 8 || u.dev_class == 8) {
+        u.kind = USB_KIND_MASS_STORAGE; u.label = "USB mass storage device"; u.driver = "none (mass storage stub)";
+    } else if (u.if_class == 2 || u.if_class == 0x0A) {
+        u.kind = USB_KIND_OTHER; u.label = "USB CDC/communications device"; u.driver = "none";
+    } else if (u.if_class == 7) {
+        u.kind = USB_KIND_OTHER; u.label = "USB printer"; u.driver = "none";
+    } else if (u.if_class == 0xFF || u.dev_class == 0xFF) {
         u.label = "USB vendor-specific device"; u.driver = "none";
+    } else if (u.dev_class == 0 && u.if_class == 0 && u.vendor == 0 && u.product == 0) {
+        u.label = "Unknown USB device"; u.driver = "none";
     }
 
     if (g_usb_count < USB_MAX_DEV) g_usb[g_usb_count++] = u;
@@ -799,18 +841,50 @@ const char *usb_kind_string(uint8_t kind) {
     }
 }
 
+static uint8_t uhci_port_present[6];
+static uint32_t uhci_hotplug_tick = 0;
+
+static void uhci_detach_port(int port) {
+    int i, w = 0;
+    /* Stop active HID polling if the bound device was on this port. */
+    for (i = 0; i < g_usb_count; i++) {
+        usb_dev_t *u = &g_usb[i];
+        if (u->port != (uint8_t)port) continue;
+        if (u->kind == USB_KIND_KBD && g_usb_kbd_active) {
+            g_usb_kbd_active = 0;
+            uhci_kbd_addr = 0; uhci_kbd_ep = 0; uhci_kbd_toggle = 0; uhci_kbd_mps = 8;
+            uhci_qh[0].el_link = 1;
+            uhci_kbd_td.ctrl = 0; uhci_kbd_td.link = 1;
+        }
+        if (u->kind == USB_KIND_MOUSE && g_usb_mouse_active) {
+            g_usb_mouse_active = 0;
+            uhci_mouse_addr = 0; uhci_mouse_ep = 0; uhci_mouse_toggle = 0; uhci_mouse_mps = 8;
+            uhci_qh[1].el_link = 1;
+            uhci_mouse_td.ctrl = 0; uhci_mouse_td.link = 1;
+        }
+    }
+    /* Remove all USB table entries that belonged to this port. */
+    for (i = 0; i < g_usb_count; i++) {
+        if (g_usb[i].port == (uint8_t)port) continue;
+        if (w != i) g_usb[w] = g_usb[i];
+        w++;
+    }
+    g_usb_count = w;
+}
+
 static void uhci_port_reset_enable(int port) {
     uint16_t reg = (uint16_t)(uhci_io + 0x10 + 2 * port);
     uint16_t s = d_inw(reg);
     if (!(s & UHCI_PORT_CCS)) return;
     /* reset: keep CCS, clear change bits, set RESET for 55 ms */
-    d_outw(reg, (uint16_t)(s | UHCI_PORT_CSC | UHCI_PORT_PEC | UHCI_PORT_RESET));
+    d_outw(reg, (uint16_t)((s | UHCI_PORT_CSC | UHCI_PORT_PEC) | UHCI_PORT_RESET));
     drv_delay_ms(55);
     s = d_inw(reg);
     d_outw(reg, (uint16_t)((s & ~UHCI_PORT_RESET) | UHCI_PORT_CSC | UHCI_PORT_PEC));
     drv_delay_ms(20);
     s = d_inw(reg);
-    d_outw(reg, (uint16_t)(s | UHCI_PORT_CSC | UHCI_PORT_PEC | UHCI_PORT_PE));
+    /* enable + clear change bits so we can detect future hotplug events */
+    d_outw(reg, (uint16_t)((s | UHCI_PORT_PE) | UHCI_PORT_CSC | UHCI_PORT_PEC));
     drv_delay_ms(8);
 }
 
@@ -850,6 +924,74 @@ static void uhci_enumerate_port(int port) {
     usb_register_device(port, addr, dd, uhci_cfg_buf, total, 0);
 }
 
+static void uhci_probe_port(int port) {
+    uint16_t reg = (uint16_t)(uhci_io + 0x10 + 2 * port);
+    uint16_t st = d_inw(reg);
+    if (st == 0xFFFF || st == 0xFF7F) return; /* unimplemented port */
+    if (!(st & UHCI_PORT_CCS)) return;
+    uhci_port_reset_enable(port);
+    st = d_inw(reg);
+    if (!(st & UHCI_PORT_CCS) || !(st & UHCI_PORT_PE)) {
+        /* Mark as seen to avoid reset storm; unplug/replug will retrigger. */
+        uhci_port_present[port] = (st & UHCI_PORT_CCS) ? 1 : 0;
+        return;
+    }
+    if (st & UHCI_PORT_LSDA) {
+        /* Low-speed devices (1.5 Mbps) need low-speed TD handling; not supported yet. */
+        if (g_usb_count < USB_MAX_DEV) {
+            usb_dev_t *u = &g_usb[g_usb_count++];
+            memset(u, 0, sizeof(*u));
+            u->port = (uint8_t)port; u->low_speed = 1; u->kind = USB_KIND_OTHER;
+            u->label = "Low-speed USB device"; u->driver = "none (low-speed not supported)";
+        }
+        uhci_port_present[port] = 1;
+        return;
+    }
+    uhci_enumerate_port(port);
+    /* Mark present even if enumeration failed to avoid repeated resets. */
+    uhci_port_present[port] = 1;
+}
+
+static void uhci_hotplug_scan(void) {
+    int port;
+    uint32_t now = nwos_ticks();
+    if (!g_usb_uhci_ok) return;
+    /* Poll root-hub port status periodically (~1s) for basic hotplug. */
+    if ((uint32_t)(now - uhci_hotplug_tick) < 1000u) return;
+    uhci_hotplug_tick = now;
+
+    for (port = 0; port < 6; port++) {
+        uint16_t reg = (uint16_t)(uhci_io + 0x10 + 2 * port);
+        uint16_t st = d_inw(reg);
+        int connected;
+        if (st == 0xFFFF || st == 0xFF7F) continue; /* unimplemented */
+        connected = (st & UHCI_PORT_CCS) ? 1 : 0;
+
+        /* Clear connect/status-change latches (RW1C) so we notice future transitions. */
+        if (st & (UHCI_PORT_CSC | UHCI_PORT_PEC)) {
+            uint16_t clr = (uint16_t)((st & ~UHCI_PORT_RESET) | UHCI_PORT_CSC | UHCI_PORT_PEC);
+            d_outw(reg, clr);
+            st = d_inw(reg);
+            connected = (st & UHCI_PORT_CCS) ? 1 : 0;
+        }
+
+        if (connected && !uhci_port_present[port]) {
+            /* New device attached: reset, enable and enumerate. */
+            uhci_detach_port(port); /* defensive */
+            uhci_probe_port(port);
+        } else if (!connected && uhci_port_present[port]) {
+            /* Device disconnected: detach and free slot state. */
+            uhci_detach_port(port);
+            uhci_port_present[port] = 0;
+            /* Clear stale change bits after disconnect. */
+            st = d_inw(reg);
+            if (st & (UHCI_PORT_CSC | UHCI_PORT_PEC)) {
+                d_outw(reg, (uint16_t)((st & ~UHCI_PORT_RESET) | UHCI_PORT_CSC | UHCI_PORT_PEC));
+            }
+        }
+    }
+}
+
 static void uhci_init(pci_dev_t *pcidev) {
     uint32_t bar = pcidev->bar[4];
     int port, i;
@@ -881,6 +1023,8 @@ static void uhci_init(pci_dev_t *pcidev) {
     }
     uhci_kbd_td.link = 1; uhci_kbd_td.ctrl = 0; uhci_kbd_td.token = 0; uhci_kbd_td.buf = 0;
     uhci_mouse_td.link = 1; uhci_mouse_td.ctrl = 0; uhci_mouse_td.token = 0; uhci_mouse_td.buf = 0;
+    for (i = 0; i < 6; i++) uhci_port_present[i] = 0;
+    uhci_hotplug_tick = 0;
     barrier();
 
     d_outl((uint16_t)(uhci_io + 0x08), ptr_phys(uhci_frame_list));
@@ -896,22 +1040,11 @@ static void uhci_init(pci_dev_t *pcidev) {
     for (port = 0; port < 6; port++) {
         uint16_t st = d_inw((uint16_t)(uhci_io + 0x10 + 2 * port));
         if (st == 0xFFFF || st == 0xFF7F) continue; /* unimplemented port */
-        if (!(st & UHCI_PORT_CCS)) continue;
-        uhci_port_reset_enable(port);
-        st = d_inw((uint16_t)(uhci_io + 0x10 + 2 * port));
-        if (!(st & UHCI_PORT_CCS) || !(st & UHCI_PORT_PE)) continue;
-        if (st & UHCI_PORT_LSDA) {
-            /* Low-speed devices (1.5 Mbps) need low-speed TD handling; not supported yet. */
-            if (g_usb_count < USB_MAX_DEV) {
-                usb_dev_t *u = &g_usb[g_usb_count++];
-                memset(u, 0, sizeof(*u));
-                u->port = (uint8_t)port; u->low_speed = 1; u->kind = USB_KIND_OTHER;
-                u->label = "Low-speed USB device"; u->driver = "none (low-speed not supported)";
-            }
-            continue;
-        }
-        uhci_enumerate_port(port);
+        if (!(st & UHCI_PORT_CCS)) { uhci_port_present[port] = 0; continue; }
+        /* Probe resets/enables/enumerates and records port presence. */
+        uhci_probe_port(port);
     }
+    uhci_hotplug_tick = nwos_ticks();
 }
 
 static void uhci_poll_int(volatile uhci_td_t *td, int qh_idx, uint8_t *buf, int bufsz) {
@@ -1096,6 +1229,8 @@ void drivers_poll(void) {
         fdc_motor_off();
     }
     if (!g_usb_uhci_ok) return;
+    /* Periodic root-hub port status check for basic USB hotplug. */
+    uhci_hotplug_scan();
     if (g_usb_kbd_active) uhci_poll_int(&uhci_kbd_td, 0, uhci_kbd_buf, 8);
     if (g_usb_mouse_active) uhci_poll_int(&uhci_mouse_td, 1, uhci_mouse_buf, 8);
 }

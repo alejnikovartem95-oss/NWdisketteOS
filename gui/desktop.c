@@ -8,7 +8,7 @@
 #define ICON_XMARGIN 20
 #define ICON_YMARGIN 18
 
-static const char *const ICON_LABELS[ICON_COUNT] = { "Floppy A:", "Terminal", "Notepad", "Paint", "Calc", "Mines", "HexView", "Devices", "Monitor", "Display", "Settings", "Help", "Welcome" };
+static const char *const ICON_LABELS[ICON_COUNT] = { "Floppy A:", "Terminal", "Notepad", "Paint", "Calc", "Mines", "HexView", "Devices", "Monitor", "Display", "Settings", "Help", "Welcome", "Browser" };
 static const int ICON_APP[ICON_COUNT] = { APP_FILES, APP_TERMINAL, APP_NOTEPAD, APP_PAINT, APP_CALC, APP_MINES, APP_HEXVIEW, APP_DEVICES, APP_MONITOR, APP_DISPLAY, APP_SETTINGS, APP_HELP, APP_WELCOME, APP_BROWSER };
 
 static void icon_rect(int i, int *x, int *y) {
@@ -161,6 +161,14 @@ void desktop_draw_icons(void) {
             draw_rect(px + 3, py + 3, 34, 34, 0x93C5FD);
             draw_text_t(px + 8, py + 10, "NW", 0x93C5FD, 2);
             draw_text_t(px + 8, py + 24, "OS", 0x93C5FD, 1);
+        } else if (i == 13) { /* Browser */
+            fill_rect(px + 3, py + 3, 34, 34, 0x0F172A);
+            draw_rect(px + 3, py + 3, 34, 34, 0x60A5FA);
+            fill_rect(px + 5, py + 5, 30, 6, 0x1E3A8A);
+            draw_text_t(px + 7, py + 6, "http", 0x93C5FD, 1);
+            fill_rect(px + 6, py + 14, 28, 18, 0x111827);
+            draw_rect(px + 6, py + 14, 28, 18, 0x38BDF8);
+            draw_text_t(px + 10, py + 18, "WWW", 0xD7E0EE, 1);
         }
         draw_icon_label_crisp(tx, ty, ICON_LABELS[i]);
     }

@@ -11,6 +11,7 @@
 #include "nw_boot.h"
 void draw_browser(const Window *w);
 void browser_open(void);
+void handle_browser_click(Window *w, int mx, int my);
 
 Window g_windows[MAX_WINDOWS];
 int g_win_count = 0;
@@ -377,6 +378,16 @@ void draw_bevel_edge(int x, int y, int w, int h, uint32_t light, uint32_t dark) 
     fill_rect(x, y + h - 1, w, 1, dark);
     fill_rect(x + w - 1, y, 1, h, dark);
 }
+static int g_wm_click_latched = 0;
+/* Edge-detect left press once per physical click across wm.c fallback hooks. */
+static int wm_left_press_edge(void) {
+    int pressed = (g_mouse_buttons & 1);
+    if (!pressed) { g_wm_click_latched = 0; return 0; }
+    if ((g_prev_mouse_buttons & 1) == 0 && !g_wm_click_latched) return 1;
+    return 0;
+}
+static void wm_left_press_consume(void) { g_wm_click_latched = 1; g_mode_changed = 1; }
+
 static void win_btn_rects(const Window *w, int *x_close, int *x_max, int *x_min, int *by) {
     *by = w->y + 4;
     *x_close = w->x + w->w - 24;
@@ -384,12 +395,43 @@ static void win_btn_rects(const Window *w, int *x_close, int *x_max, int *x_min,
     *x_min = w->x + w->w - 68;
 }
 int win_btn_hit(const Window *w, int mx, int my) {
-    int xc, xm, xn, by;
+    int xc, xm, xn, by, hit = 0;
+    int idx;
     win_btn_rects(w, &xc, &xm, &xn, &by);
-    if (point_in_rect(mx, my, xc, by, 18, 18)) return 1;
-    if (point_in_rect(mx, my, xm, by, 18, 18)) return 2;
-    if (point_in_rect(mx, my, xn, by, 18, 18)) return 3;
-    return 0;
+    if (point_in_rect(mx, my, xc, by, 18, 18)) hit = 1;
+    else if (point_in_rect(mx, my, xm, by, 18, 18)) hit = 2;
+    else if (point_in_rect(mx, my, xn, by, 18, 18)) hit = 3;
+
+    /*
+     * Act on left-button press edge here as a defensive fallback.
+     * The main click handler may be stubbed in some builds, but the
+     * window-manager close/min/max buttons must still work.
+     */
+    if (hit > 0 && wm_left_press_edge()) {
+        idx = (int)(w - g_windows);
+        if (idx >= 0 && idx < g_win_count && g_windows[idx].used) {
+            wm_left_press_consume();
+            /* ensure this top window is focused before acting */
+            if (g_focus != idx) win_focus(idx);
+            if (hit == 1) {
+                /* close active/top window */
+                win_close(g_focus);
+                return 0;
+            } else if (hit == 2) {
+                if (g_focus >= 0 && g_focus < g_win_count)
+                    win_toggle_max(&g_windows[g_focus]);
+                return 2;
+            } else if (hit == 3) {
+                if (g_focus >= 0 && g_focus < g_win_count) {
+                    g_windows[g_focus].minimized = 1;
+                    win_refocus_top();
+                    g_drag = 0;
+                }
+                return 3;
+            }
+        }
+    }
+    return hit;
 }
 
 static const char *win_display_title(const Window *w) {
@@ -433,13 +475,34 @@ void draw_window_frame(const Window *w, int idx) {
     for (i = 0; i < 3; i++) {
         int bx = (i == 0) ? xc : (i == 1 ? xm : xn);
         int hov = (i == 0) ? (g_hover_close == idx) : (i == 1 ? (g_hover_max == idx) : (g_hover_min == idx));
-        uint32_t bg = (i == 0) ? (hov ? 0xD94A4A : 0xD8DCE6) : (hov ? 0xC9D7EE : 0xD8DCE6);
-        uint32_t light = hov ? 0xFFFFFF : 0xFBFCFF;
-        uint32_t dark = hov ? 0x6B7280 : 0x7A869A;
+        uint32_t bg, light, dark;
+        if (i == 0) {
+            bg = hov ? 0xFF5A5A : 0xE04646;      /* close: always red */
+            light = hov ? 0xFFB0B0 : 0xFF8A8A;
+            dark = 0x7A1E1E;
+        } else {
+            bg = hov ? 0xC9D7EE : 0xD8DCE6;
+            light = hov ? 0xFFFFFF : 0xFBFCFF;
+            dark = hov ? 0x6B7280 : 0x7A869A;
+        }
         fill_rect(bx, by, 18, 18, bg);
         draw_bevel_edge(bx, by, 18, 18, light, dark);
     }
-    draw_text_t(xc + 5, by + 5, "x", (g_hover_close == idx) ? 0xFFFFFF : 0x1F2937, 1);
+    /* close icon: white X */
+    {
+        uint32_t xcol = 0xFFFFFF;
+        int x0 = xc + 4, y0 = by + 4;
+        /* two diagonal strokes forming a clear cross/X */
+        fill_rect(x0,     y0,     2, 2, xcol);
+        fill_rect(x0 + 2, y0 + 2, 2, 2, xcol);
+        fill_rect(x0 + 4, y0 + 4, 2, 2, xcol);
+        fill_rect(x0 + 6, y0 + 6, 2, 2, xcol);
+        fill_rect(x0 + 8, y0 + 8, 2, 2, xcol);
+        fill_rect(x0 + 8, y0,     2, 2, xcol);
+        fill_rect(x0 + 6, y0 + 2, 2, 2, xcol);
+        fill_rect(x0 + 2, y0 + 6, 2, 2, xcol);
+        fill_rect(x0,     y0 + 8, 2, 2, xcol);
+    }
     /* maximize icon */
     {
         uint32_t ic = (g_hover_max == idx) ? 0x0F172A : 0x1F2937;
@@ -469,19 +532,74 @@ int start_menu_h(void) { return 44 + 8 + SM_L * 28 + 10 + 34; }
 int start_menu_x(void) { return 6; }
 int start_menu_y(void) { return g_sh - 36 - 4 - start_menu_h(); }
 
+static void wm_start_activate(int item) {
+    if (item >= 0 && item < SM_L) {
+        g_start_open = 0; g_start_hover = -1;
+        open_app(SM_L_APP[item]);
+        return;
+    }
+    if (item >= SM_L && item < SM_L + SM_R) {
+        g_start_open = 0; g_start_hover = -1;
+        open_app(SM_R_APP[item - SM_L]);
+        return;
+    }
+    if (item == SM_L + SM_R) { /* Reboot */
+        outb(0x64, 0xFE);
+        for (;;) __asm__ __volatile__("cli; hlt");
+    }
+    if (item == SM_L + SM_R + 1) { /* Shutdown */
+        g_start_open = 0; g_start_hover = -1;
+        system_poweroff();
+    }
+}
+
 int start_item_at(int mx, int my) {
     int x = start_menu_x(), y = start_menu_y(), w = start_menu_w(), h = start_menu_h();
-    int iy, i, lw, rw, rx, by;
+    int iy, i, lw, rw, rx, by, item = -1;
+
     if (!g_start_open) return -1;
-    if (!point_in_rect(mx, my, x, y, w, h)) return -1;
+
     lw = 200; rw = w - lw; rx = x + lw; iy = y + 44 + 8;
-    for (i = 0; i < SM_L; i++) { if (point_in_rect(mx, my, x + 6, iy, lw - 12, 26)) return i; iy += 28; }
-    iy = y + 44 + 8;
-    for (i = 0; i < SM_R; i++) { if (point_in_rect(mx, my, rx + 6, iy, rw - 12, 26)) return SM_L + i; iy += 28; }
-    by = y + h - 30;
-    if (point_in_rect(mx, my, x + w - 170, by, 74, 24)) return SM_L + SM_R;
-    if (point_in_rect(mx, my, x + w - 86, by, 78, 24)) return SM_L + SM_R + 1;
-    return -2;
+    if (!point_in_rect(mx, my, x, y, w, h)) {
+        item = -1;
+    } else {
+        for (i = 0; i < SM_L; i++) { if (point_in_rect(mx, my, x + 6, iy, lw - 12, 26)) { item = i; break; } iy += 28; }
+        if (item < 0) {
+            iy = y + 44 + 8;
+            for (i = 0; i < SM_R; i++) { if (point_in_rect(mx, my, rx + 6, iy, rw - 12, 26)) { item = SM_L + i; break; } iy += 28; }
+        }
+        if (item < 0) {
+            by = y + h - 30;
+            if (point_in_rect(mx, my, x + w - 170, by, 74, 24)) item = SM_L + SM_R;
+            else if (point_in_rect(mx, my, x + w - 86, by, 78, 24)) item = SM_L + SM_R + 1;
+            else item = -2;
+        }
+    }
+
+    /* Fallback action: main click handler is stubbed in shell.c in this build. */
+    if (wm_left_press_edge()) {
+        if (item >= 0) {
+            wm_left_press_consume();
+            wm_start_activate(item);
+            return -1;
+        }
+        /* click on Start button toggles menu; click outside closes it */
+        if (point_in_rect(mx, my, 8, g_sh - 30, 54, 24)) {
+            wm_left_press_consume();
+            g_start_open = 0;
+            g_start_hover = -1;
+            return -1;
+        }
+        if (item == -1) {
+            wm_left_press_consume();
+            g_start_open = 0;
+            g_start_hover = -1;
+            return -1;
+        }
+        /* item == -2 means inside menu but not on actionable row: keep menu open */
+    }
+
+    return item;
 }
 
 void desktop_draw_start_menu(void) {
@@ -605,9 +723,135 @@ void taskbar_button_rect(int i, int *bx, int *bw) {
     *bw = slot - 2;
 }
 
+static void wm_fallback_handle_click(void) {
+    int mx, my, top, i;
+    uint32_t now;
+    static uint32_t last_click_ms = 0;
+    static int last_click_x = -100, last_click_y = -100;
+    int dbl = 0;
+
+    if (!wm_left_press_edge()) return;
+    mx = g_mouse_x / g_scale;
+    my = g_mouse_y / g_scale;
+    now = ms_now();
+    if (last_click_ms && (uint32_t)(now - last_click_ms) < 400u &&
+        mx >= last_click_x - 4 && mx <= last_click_x + 4 &&
+        my >= last_click_y - 4 && my <= last_click_y + 4) dbl = 1;
+    last_click_ms = now;
+    last_click_x = mx;
+    last_click_y = my;
+
+    /* Start menu open: start_item_at hook should handle most cases. */
+    if (g_start_open) {
+        (void)start_item_at(mx, my);
+        if (!wm_left_press_edge()) return; /* consumed by start_item_at hook */
+        wm_left_press_consume();
+        g_start_open = 0;
+        g_start_hover = -1;
+        return;
+    }
+
+    /* Start button */
+    if (point_in_rect(mx, my, 8, g_sh - 30, 54, 24)) {
+        wm_left_press_consume();
+        g_start_open = !g_start_open;
+        g_start_hover = -1;
+        g_ctx_open = 0;
+        return;
+    }
+
+    /* Taskbar tray */
+    {
+        int tray = taskbar_tray_hit(mx, my);
+        if (tray == 0) { wm_left_press_consume(); open_app(APP_MONITOR); return; }
+        if (tray == 1) { wm_left_press_consume(); open_app(APP_FILES); return; }
+        if (tray == 2) {
+            wm_left_press_consume();
+            g_kbd_layout = !g_kbd_layout;
+            k_strcpy(g_settings_msg, g_kbd_layout ? "\203\256\342\256\242\256" : "Ready");
+            return;
+        }
+        if (tray == 3) { wm_left_press_consume(); open_app(APP_CLOCK); return; }
+    }
+
+    /* Taskbar window buttons */
+    if (my >= g_sh - 36) {
+        for (i = 0; i < g_win_count; i++) {
+            int bx, bw;
+            if (!g_windows[i].used) continue;
+            taskbar_button_rect(i, &bx, &bw);
+            if (point_in_rect(mx, my, bx, g_sh - 30, bw, 24)) {
+                wm_left_press_consume();
+                if (g_focus == i && !g_windows[i].minimized) {
+                    g_windows[i].minimized = 1;
+                    win_refocus_top();
+                } else {
+                    win_focus(i);
+                }
+                g_drag = 0;
+                return;
+            }
+        }
+        wm_left_press_consume();
+        return;
+    }
+
+    /* Window area */
+    top = window_top_at(mx, my);
+    if (top >= 0) {
+        Window *w;
+        wm_left_press_consume();
+        win_focus(top);
+        if (g_focus < 0 || g_focus >= g_win_count) return;
+        w = &g_windows[g_focus];
+
+        /* title bar: start drag (buttons were already handled by hover hook) */
+        if (point_in_rect(mx, my, w->x, w->y, w->w, TITLE_H)) {
+            if (!w->maximized) {
+                g_drag = 1;
+                g_drag_off_x = mx - w->x;
+                g_drag_off_y = my - w->y;
+            }
+            return;
+        }
+
+        /* content dispatch */
+        switch (w->type) {
+            case APP_CALC:     handle_calc_click(w, mx, my); break;
+            case APP_MINES:    handle_mines_click(w, mx, my, 0); break;
+            case APP_PAINT:    handle_paint_click(w, mx, my, 0); break;
+            case APP_HELP:     handle_help_click(w, mx, my); break;
+            case APP_HEXVIEW:  handle_hexview_click(w, mx, my); break;
+            case APP_NOTEPAD:  handle_notepad_click(w, mx, my); break;
+            case APP_FILES:    handle_files_click(w, mx, my, dbl); break;
+            case APP_DISPLAY:  handle_display_click(w, mx, my); break;
+            case APP_SETTINGS: handle_settings_click(w, mx, my); break;
+            case APP_MONITOR:  handle_monitor_click(w, mx, my); break;
+            case APP_BROWSER:  handle_browser_click(w, mx, my); break;
+            default: break;
+        }
+        return;
+    }
+
+    /* Desktop icon double-click */
+    {
+        int icon = desktop_icon_hit(mx, my);
+        if (icon >= 0 && dbl) {
+            wm_left_press_consume();
+            open_app(desktop_icon_app(icon));
+            return;
+        }
+    }
+
+    /* click on empty desktop */
+    wm_left_press_consume();
+}
+
 void desktop_draw_taskbar(void) {
     int w = g_sw, h = g_sh, ty = h - 36, i;
     int tray_x = taskbar_tray_x();
+    /* Fallback click dispatch (runs during redraw; shell.c handler is a stub). */
+    wm_fallback_handle_click();
     uint32_t panel = (g_theme==2)?0x0A1410:(g_theme==1?0x245DCC:0xC8CEDA);
     uint32_t p_hi = (g_theme==2)?0x1E3A28:(g_theme==1?0x4D8AF0:0xF6F8FC);
     uint32_t p_lo = (g_theme==2)?0x06100A:(g_theme==1?0x153A8A:0x6B7688);

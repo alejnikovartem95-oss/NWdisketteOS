@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "drivers.h"
+#include "net.h"
 
 extern uint32_t nwos_ticks(void);
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -255,6 +256,167 @@ qdone:
     }
 }
 
+/* --------------------------------------------------------------------------
+ * Minimal TCP (single connection) + HTTP GET client
+ * -------------------------------------------------------------------------- */
+
+#define TCPF_FIN 0x01
+#define TCPF_SYN 0x02
+#define TCPF_RST 0x04
+#define TCPF_PSH 0x08
+#define TCPF_ACK 0x10
+
+enum { TCP_CLOSED = 0, TCP_SYN_SENT = 1, TCP_ESTABLISHED = 2, TCP_CLOSE_WAIT = 3, TCP_FIN_WAIT = 4 };
+
+static struct {
+    uint8_t  state;
+    uint32_t rip;
+    uint16_t rport;
+    uint16_t lport;
+    uint32_t snd_nxt;
+    uint32_t rcv_nxt;
+    uint8_t *rx_buf;
+    int      rx_max;
+    int      rx_len;
+    volatile int rx_done;
+} g_tcp;
+
+static uint16_t tcp_checksum(uint32_t src, uint32_t dst, const uint8_t *tcp, int tcp_len)
+{
+    uint8_t pseudo[12];
+    uint32_t sum = 0;
+    const uint8_t *p;
+    int len;
+
+    wr32be(pseudo + 0, src);
+    wr32be(pseudo + 4, dst);
+    pseudo[8] = 0;
+    pseudo[9] = 6;
+    wr16be(pseudo + 10, (uint16_t)tcp_len);
+
+    p = pseudo;
+    len = 12;
+    while (len > 1) { sum += (uint16_t)(((uint16_t)p[0] << 8) | p[1]); p += 2; len -= 2; }
+
+    p = tcp;
+    len = tcp_len;
+    while (len > 1) { sum += (uint16_t)(((uint16_t)p[0] << 8) | p[1]); p += 2; len -= 2; }
+    if (len) sum += (uint16_t)((uint16_t)p[0] << 8);
+
+    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+static int tcp_send_seg(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
+                        uint32_t seq, uint32_t ack, uint8_t flags,
+                        const uint8_t *data, int data_len)
+{
+    uint8_t seg[1500];
+    int hlen = 20;
+    int len = hlen + data_len;
+    uint16_t csum;
+
+    if (len > (int)sizeof(seg) || len > 1480) return -1;
+
+    wr16be(seg + 0, src_port);
+    wr16be(seg + 2, dst_port);
+    wr32be(seg + 4, seq);
+    wr32be(seg + 8, ack);
+    seg[12] = (uint8_t)((hlen / 4) << 4); /* data offset, no options */
+    seg[13] = flags;
+    wr16be(seg + 14, 4096); /* window */
+    wr16be(seg + 16, 0);    /* checksum */
+    wr16be(seg + 18, 0);    /* urgent pointer */
+
+    if (data_len > 0 && data) memcpy(seg + hlen, data, (size_t)data_len);
+
+    csum = tcp_checksum(CFG_IP, dst_ip, seg, len);
+    if (csum == 0) csum = 0xFFFF;
+    wr16be(seg + 16, csum);
+
+    return ip_send(dst_ip, 6, seg, len);
+}
+
+static void handle_tcp(const uint8_t *pkt, int len, uint32_t src_ip)
+{
+    uint16_t sport, dport;
+    uint32_t seq, ack;
+    int hlen;
+    uint8_t flags;
+    const uint8_t *data;
+    int dlen;
+
+    if (len < 20) return;
+    sport = rd16be(pkt + 0);
+    dport = rd16be(pkt + 2);
+    seq = rd32be(pkt + 4);
+    ack = rd32be(pkt + 8);
+    hlen = ((pkt[12] >> 4) & 0x0F) * 4;
+    flags = pkt[13];
+    if (hlen < 20 || hlen > len) return;
+    data = pkt + hlen;
+    dlen = len - hlen;
+
+    if (g_tcp.state == TCP_CLOSED) return;
+    if (src_ip != g_tcp.rip || sport != g_tcp.rport || dport != g_tcp.lport) return;
+
+    if (flags & TCPF_RST) {
+        g_tcp.state = TCP_CLOSED;
+        g_tcp.rx_done = 1;
+        return;
+    }
+
+    if (g_tcp.state == TCP_SYN_SENT) {
+        if ((flags & (TCPF_SYN | TCPF_ACK)) == (TCPF_SYN | TCPF_ACK)) {
+            if (ack == g_tcp.snd_nxt + 1) {
+                g_tcp.rcv_nxt = seq + 1;
+                g_tcp.snd_nxt = ack;
+                (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
+                                   g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
+                g_tcp.state = TCP_ESTABLISHED;
+            }
+        }
+        return;
+    }
+
+    if (g_tcp.state == TCP_ESTABLISHED || g_tcp.state == TCP_FIN_WAIT || g_tcp.state == TCP_CLOSE_WAIT) {
+        /* Accept in-order payload */
+        if (dlen > 0 && seq == g_tcp.rcv_nxt) {
+            int copy = dlen;
+            if (g_tcp.rx_buf && g_tcp.rx_len < g_tcp.rx_max) {
+                if (copy > g_tcp.rx_max - g_tcp.rx_len) copy = g_tcp.rx_max - g_tcp.rx_len;
+                memcpy(g_tcp.rx_buf + g_tcp.rx_len, data, (size_t)copy);
+                g_tcp.rx_len += copy;
+            }
+            g_tcp.rcv_nxt += (uint32_t)dlen;
+            (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
+                               g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
+        } else if (dlen > 0) {
+            /* Out of order / duplicate: ACK current rcv_nxt */
+            (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
+                               g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
+        }
+
+        /* Handle FIN */
+        if ((flags & TCPF_FIN) && (seq + (uint32_t)dlen == g_tcp.rcv_nxt)) {
+            g_tcp.rcv_nxt += 1;
+            (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
+                               g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
+            g_tcp.rx_done = 1;
+            if (g_tcp.state == TCP_ESTABLISHED) g_tcp.state = TCP_CLOSE_WAIT;
+            else g_tcp.state = TCP_CLOSED;
+        }
+
+        /* ACK for our FIN */
+        if ((flags & TCPF_ACK) && g_tcp.state == TCP_FIN_WAIT) {
+            if (ack == g_tcp.snd_nxt) {
+                /* our FIN acknowledged; wait for peer FIN or close */
+                if (g_tcp.rx_done) g_tcp.state = TCP_CLOSED;
+            }
+        }
+    }
+}
+
 static void handle_ip(const uint8_t *pkt, int len) {
     uint8_t ver_ihl, proto;
     uint16_t total, flags_frag;
@@ -281,6 +443,7 @@ static void handle_ip(const uint8_t *pkt, int len) {
         if ((dst_ip & 0xFF) != 0xFF) return;
     }
     if (proto == 1) handle_icmp(payload, plen, src_ip);
+    else if (proto == 6) handle_tcp(payload, plen, src_ip);
     else if (proto == 17) handle_udp(payload, plen, src_ip);
 }
 
@@ -460,4 +623,119 @@ int net_dns(const char *name, uint32_t *ip, int timeout_ms) {
         __asm__ __volatile__("pause");
     }
     return 0;
+}
+
+int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf, int max_len)
+{
+    uint32_t ip;
+    uint32_t t0;
+    uint8_t req[512];
+    int reqlen = 0;
+    const char *p;
+
+    if (!g_nic_ok || !host_ip || !path || !out_buf || max_len <= 1) return -1;
+    if (!net_parse_ip(host_ip, &ip)) return -1;
+
+    out_buf[0] = 0;
+    if (!wait_arp(ip, 1500)) return -1;
+
+    /* Initialize single TCP connection */
+    g_tcp.state = TCP_CLOSED;
+    g_tcp.rip = ip;
+    g_tcp.rport = port;
+    g_tcp.lport = (uint16_t)(40000u + (uint16_t)(nwos_ticks() & 0x3FFFu));
+    if (g_tcp.lport < 1024) g_tcp.lport = 40000;
+    g_tcp.snd_nxt = 0x12345678u ^ ((uint32_t)nwos_ticks() << 8) ^ ip;
+    g_tcp.rcv_nxt = 0;
+    g_tcp.rx_buf = (uint8_t *)out_buf;
+    g_tcp.rx_max = max_len - 1;
+    g_tcp.rx_len = 0;
+    g_tcp.rx_done = 0;
+
+    /* 3-way handshake: SYN */
+    g_tcp.state = TCP_SYN_SENT;
+    if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
+        g_tcp.state = TCP_CLOSED;
+        return -1;
+    }
+
+    /* Wait for SYN-ACK -> ACK (handled in handle_tcp) */
+    t0 = nwos_ticks();
+    while ((uint32_t)(nwos_ticks() - t0) < 3000u) {
+        net_poll();
+        if (g_tcp.state == TCP_ESTABLISHED) break;
+        if (g_tcp.state == TCP_CLOSED && g_tcp.rx_done) return -1;
+        if (g_tcp.state == TCP_CLOSED) return -1;
+        __asm__ __volatile__("pause");
+    }
+    if (g_tcp.state != TCP_ESTABLISHED) {
+        g_tcp.state = TCP_CLOSED;
+        return -1;
+    }
+
+    /* Build HTTP/1.0 GET request */
+    {
+        const char *s;
+        s = "GET ";
+        for (p = s; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
+        for (p = path; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
+        s = " HTTP/1.0\r\nHost: ";
+        for (p = s; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
+        for (p = host_ip; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
+        s = "\r\nConnection: close\r\n\r\n";
+        for (p = s; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
+    }
+
+    /* Send request data */
+    if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
+                     (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
+        if (!wait_arp(ip, 800)) { g_tcp.state = TCP_CLOSED; return -1; }
+        if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
+                         (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
+            g_tcp.state = TCP_CLOSED;
+            return -1;
+        }
+    }
+    g_tcp.snd_nxt += (uint32_t)reqlen;
+
+    /* Receive response until FIN/RST/timeout/buffer full */
+    t0 = nwos_ticks();
+    while ((uint32_t)(nwos_ticks() - t0) < 8000u) {
+        net_poll();
+        if (g_tcp.rx_done) break;
+        if (g_tcp.state == TCP_CLOSED) break;
+        if (g_tcp.rx_len >= g_tcp.rx_max) break;
+        __asm__ __volatile__("pause");
+    }
+
+    /* Graceful close if peer hasn't closed us yet */
+    if (g_tcp.state == TCP_ESTABLISHED) {
+        (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
+                           g_tcp.snd_nxt, g_tcp.rcv_nxt, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
+        g_tcp.snd_nxt += 1;
+        g_tcp.state = TCP_FIN_WAIT;
+        t0 = nwos_ticks();
+        while ((uint32_t)(nwos_ticks() - t0) < 1000u) {
+            net_poll();
+            if (g_tcp.state == TCP_CLOSED || g_tcp.rx_done) break;
+            __asm__ __volatile__("pause");
+        }
+    } else if (g_tcp.state == TCP_CLOSE_WAIT) {
+        /* Peer sent FIN, we already ACKed; send our FIN */
+        (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
+                           g_tcp.snd_nxt, g_tcp.rcv_nxt, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
+        g_tcp.snd_nxt += 1;
+        g_tcp.state = TCP_FIN_WAIT;
+        t0 = nwos_ticks();
+        while ((uint32_t)(nwos_ticks() - t0) < 1000u) {
+            net_poll();
+            if (g_tcp.state == TCP_CLOSED) break;
+            __asm__ __volatile__("pause");
+        }
+    }
+
+    out_buf[g_tcp.rx_len] = 0;
+    g_tcp.state = TCP_CLOSED;
+    g_tcp.rx_buf = 0;
+    return g_tcp.rx_len;
 }

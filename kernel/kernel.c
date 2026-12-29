@@ -14,6 +14,16 @@ extern int install_hdd_copy(int *out_ok); /* install NWdisketteOS to HDD0 */
 #include "block.h"
 #include "mem.h"
 
+static int g_full_drivers_inited = 0;
+
+static void ensure_full_drivers(void) {
+    if (g_full_drivers_inited) return;
+    /* Normal boot only: init PCI/USB controllers + RTL8139 NIC. */
+    drivers_init();
+    outb(0xA1, (uint8_t)~(0x10)); /* unmask IRQ12 (PS/2 mouse) */
+    g_full_drivers_inited = 1;
+}
+
 void kernel_main(void) {
     extern uint8_t __bss_start[], __bss_end[];
     int selected = 0;
@@ -28,30 +38,15 @@ void kernel_main(void) {
     kbd_flush();
     g_mouse_cycle = 0;
     clock_update(1);
-    /* In safe mode, skip non-essential drivers (network, USB) */
-    if (!g_safe_mode) {
-        outb(0x21, (uint8_t)~(0x01 | 0x02 | 0x04 | 0x40)); /* IRQ0,1,2,6 */
-        outb(0xA1, (uint8_t)~(0x10));
-    }
+    /* Enable basic IRQs (timer, keyboard, cascade, floppy). NIC/USB are
+     * initialized later only when normal boot is selected (safe mode skips them). */
+    outb(0x21, (uint8_t)~(0x01 | 0x02 | 0x04 | 0x40)); /* IRQ0,1,2,6 */
+    outb(0xA1, 0xFF); /* keep slave PIC masked for now; enabled on normal boot */
     __asm__ __volatile__("sti" ::: "memory");
-    if (!g_safe_mode) {
-        drivers_init();
-    } else {
-        /* Minimal init: only essentials, skip network/USB */
-        /* Keep PS/2 mouse/keyboard already initialized above */
-        speaker_beep(1000, 50); /* brief beep to confirm safe mode */
-        g_scale = 1; /* 800x600 VESA mode */
-        g_sw = 800;
-        g_sh = 600;
-    }
+
+    /* Minimal baseline: FDC + block devices. No RTL8139 / no USB here. */
+    fdc_init();
     block_init();
-    if (!g_safe_mode) {
-        outb(0x21, (uint8_t)~(0x01 | 0x02 | 0x04 | 0x40)); /* IRQ0,1,2,6 */
-        outb(0xA1, (uint8_t)~(0x10));
-    } else {
-        /* Safe mode: disable video scaling beyond 800x600, no fancy UI */
-        g_scale = 1;
-    }
 
     for (;;) {
         if (need_redraw) {
@@ -107,7 +102,7 @@ void kernel_main(void) {
                     } else {
                         term_put("Installation to HDD completed successfully!", TC_GREEN);
                         /* Verify by trying to boot from HDD */
-                        g_safe_mode = 0; boot_nwdisketteos();
+                        g_safe_mode = 0; ensure_full_drivers(); boot_nwdisketteos();
                         kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0;
                         cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
                     }
@@ -120,11 +115,15 @@ void kernel_main(void) {
         } else if (g_last_char == '4') {
             selected = 3; screen_file_recovery();
         } else if (g_last_char == '6') {
-            g_safe_mode = 0; boot_nwdisketteos();
+            g_safe_mode = 0;
+            ensure_full_drivers();
+            boot_nwdisketteos();
             kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0;
             cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
         } else if (g_last_char == '7') {
-            g_safe_mode = 1; boot_nwdisketteos();
+            g_safe_mode = 1;
+            g_scale = 1; g_sw = 800; g_sh = 600; /* VESA 800x600 only */
+            boot_nwdisketteos();
             kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0;
             cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
         } else if (g_last_key == KEY_ENTER) {
@@ -133,8 +132,8 @@ void kernel_main(void) {
             if (selected == 2) { screen_recovery(); kbd_flush(); g_mouse_cycle = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
             if (selected == 3) { screen_file_recovery(); kbd_flush(); g_mouse_cycle = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
             if (selected == 4) { screen_install_hdd(); kbd_flush(); g_mouse_cycle = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
-            if (selected == 5) { g_safe_mode = 0; boot_nwdisketteos(); kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0; cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
-            if (selected == 6) { g_safe_mode = 1; boot_nwdisketteos(); kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0; cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
+            if (selected == 5) { g_safe_mode = 0; ensure_full_drivers(); boot_nwdisketteos(); kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0; cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
+            if (selected == 6) { g_safe_mode = 1; g_scale = 1; g_sw = 800; g_sh = 600; boot_nwdisketteos(); kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0; cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue; }
         } else if (g_last_key == KEY_ESC) {
             selected = 0; need_redraw = 1;
         }

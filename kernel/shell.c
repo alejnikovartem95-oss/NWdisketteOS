@@ -14,13 +14,13 @@
 #include "mem.h"
 #include "block.h"
 
-/* --- variable support (new) -------------------------------------------- */
+/* --- variable support -------------------------------------------------- */
 #define VAR_MAX 32
 #define VAR_NAME_LEN 32
-static char g_vars[VAR_MAX][VAR_NAME_LEN + 1];  /* variable names */
-static char g_varvals[VAR_MAX][TERM_MAX_COLS + 1];  /* variable values */
+static char g_vars[VAR_MAX][VAR_NAME_LEN + 1];
+static char g_varvals[VAR_MAX][TERM_MAX_COLS + 1];
+static char g_posargs[10][64]; /* $0..$9 script positional args */
 
-/* Quick string comparison */
 int k_streq(const char *a, const char *b);
 int k_strlen(const char *s);
 void k_strncpy(char *dst, const char *src, int n);
@@ -29,40 +29,77 @@ int k_strbeg(const char *s, const char *pref);
 int k_strchr_idx(const char *s, int c);
 void k_strchr(char *d, const char *s, int c);
 
-/* Variable manipulation */
+static int term_is_name_char(char c, int first) {
+    if (c == '_') return 1;
+    if (c >= 'A' && c <= 'Z') return 1;
+    if (c >= 'a' && c <= 'z') return 1;
+    if (!first && c >= '0' && c <= '9') return 1;
+    return 0;
+}
+
 static void term_var_set(const char *name, const char *val) {
-    int i;
-    /* find empty or existing slot */
+    int i, freei = -1;
+    if (!name || !name[0]) return;
     for (i = 0; i < VAR_MAX; i++) {
-        if (!g_vars[i][0] || k_streq(g_vars[i], name)) {
-            k_strncpy(g_vars[i], name, VAR_NAME_LEN);
-            g_vars[i][VAR_NAME_LEN] = 0;
-            k_strncpy(g_varvals[i], val, TERM_MAX_COLS);
+        if (g_vars[i][0] && k_streq(g_vars[i], name)) {
+            k_strncpy(g_varvals[i], val ? val : "", TERM_MAX_COLS);
             g_varvals[i][TERM_MAX_COLS] = 0;
             return;
         }
+        if (!g_vars[i][0] && freei < 0) freei = i;
     }
-    /* rotate oldest (simple) */
+    if (freei < 0) freei = 0; /* fallback: overwrite first slot */
+    k_strncpy(g_vars[freei], name, VAR_NAME_LEN);
+    g_vars[freei][VAR_NAME_LEN] = 0;
+    k_strncpy(g_varvals[freei], val ? val : "", TERM_MAX_COLS);
+    g_varvals[freei][TERM_MAX_COLS] = 0;
+}
+
+static const char *term_var_get(const char *name) {
+    int i;
+    if (!name || !name[0]) return "";
     for (i = 0; i < VAR_MAX; i++) {
-        k_strncpy(g_vars[i], name, VAR_NAME_LEN);
-        g_vars[i][VAR_NAME_LEN] = 0;
-        k_strncpy(g_varvals[i], val, TERM_MAX_COLS);
-        g_varvals[i][TERM_MAX_COLS] = 0;
-        return;
+        if (g_vars[i][0] && k_streq(g_vars[i], name)) return g_varvals[i];
     }
+    return "";
+}
+
+static void term_posarg_set(int idx, const char *val) {
+    if (idx < 0 || idx > 9) return;
+    k_strncpy(g_posargs[idx], val ? val : "", 63);
+    g_posargs[idx][63] = 0;
 }
 
 static int term_var_expand(const char *input, char *output, int maxlen) {
     int o = 0;
     int i = 0;
+    if (!input || !output || maxlen <= 0) return 0;
     while (input[i] && o < maxlen - 1) {
-        if (input[i] == '$' && input[i+1] >= '0' && input[i+1] <= '9') {
-            int idx = input[i+1] - '0';
-            if (idx < VAR_MAX && g_vars[idx][0]) {
-                const char *v = g_varvals[idx];
-                while (*v && o < maxlen - 1) { output[o++] = *v++; }
+        if (input[i] == '$') {
+            if (input[i + 1] >= '0' && input[i + 1] <= '9') {
+                int idx = input[i + 1] - '0';
+                const char *v = g_posargs[idx];
+                while (*v && o < maxlen - 1) output[o++] = *v++;
+                i += 2;
+                continue;
             }
-            i += 2;
+            if (term_is_name_char(input[i + 1], 1)) {
+                char name[VAR_NAME_LEN + 1];
+                int ni = 0;
+                int j = i + 1;
+                while (term_is_name_char(input[j], ni == 0) && ni < VAR_NAME_LEN) {
+                    name[ni++] = input[j++];
+                }
+                name[ni] = 0;
+                {
+                    const char *v = term_var_get(name);
+                    while (*v && o < maxlen - 1) output[o++] = *v++;
+                }
+                i = j;
+                continue;
+            }
+            /* lone '$' */
+            output[o++] = input[i++];
         } else {
             output[o++] = input[i++];
         }
@@ -79,7 +116,7 @@ const Cmd TERM_CMDS[TERM_NCMD] = {
     { "clear",  "clear" },
     { "scan",   "scan floppy" },
     { "echo",   "echo [text] [> file]" },
-    { "set",    "set VAR value       set shell variable" },
+    { "set",    "set [VAR value]     list/set variables" },
     { "run",    "run <file.sh>" },
     { "if",     "if COND THEN...END  conditional execution" },
     { "for",    "for VAR IN list...done  loop"} ,
@@ -111,20 +148,29 @@ const Cmd TERM_CMDS[TERM_NCMD] = {
     { "shutdown", "shutdown" }
 };
 
-/* Script support (v1.9): run a .sh file from NWFS.
- * Supported: sequential nwsh commands, '#' comments, blank lines. */
+/* Script support (v1.9+): run a .sh file from NWFS.
+ * Supports: sequential commands, # comments, blank lines,
+ * $VAR/$1..$9 expansion, if/then/else/end, for..in..done, while..done. */
 #define SCRIPT_MAX_DEPTH 4
 #define SCRIPT_MAX_LINES 128
+#define SCRIPT_MAX_ITERS 1000
 static int g_script_depth = 0;
 
-static void term_script_run(const char *arg) {
-    static uint8_t sbuf[NWFS_MAX_SIZE + 1];
-    uint16_t sz = 0;
-    uint8_t dir = NWFS_DIR_HOME;
-    const char *name = arg;
-    int r;
+static void term_trim(char *s) {
+    int i = 0, j = 0, n;
+    while (s[i] == ' ' || s[i] == '\t') i++;
+    if (i > 0) {
+        while (s[i]) s[j++] = s[i++];
+        s[j] = 0;
+    }
+    n = k_strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) s[--n] = 0;
+}
 
-    if (!arg[0]) { term_put("Usage: run <file.sh>", TC_AMBER); return; }
+static int term_parse_nwfs_path(const char *arg, uint8_t *out_dir, char *out_name, int out_name_max) {
+    const char *name = arg;
+    uint8_t dir = NWFS_DIR_HOME;
+    if (!arg || !arg[0]) { if (out_name_max > 0) out_name[0] = 0; *out_dir = dir; return 0; }
     if (arg[0] == '/') {
         const char *slash = arg + 1;
         while (*slash && *slash != '/') slash++;
@@ -133,26 +179,319 @@ static void term_script_run(const char *arg) {
             if (n == 3 && k_strbeg(arg + 1, "sys")) dir = NWFS_DIR_SYS;
             else if (n == 4 && k_strbeg(arg + 1, "home")) dir = NWFS_DIR_HOME;
             else if (n == 5 && k_strbeg(arg + 1, "cache")) dir = NWFS_DIR_CACHE;
-            else { term_put("run: unknown directory (use /sys, /home or /cache)", TC_RED); return; }
+            else return -1;
             name = slash + 1;
-        } else name = arg + 1;
+        } else {
+            /* /name -> home/name */
+            name = arg + 1;
+            dir = NWFS_DIR_HOME;
+        }
+    } else {
+        dir = NWFS_DIR_HOME;
+        name = arg;
     }
-    if (!name[0]) { term_put("Usage: run <file.sh>", TC_AMBER); return; }
+    if (!name[0]) { if (out_name_max > 0) out_name[0] = 0; *out_dir = dir; return 0; }
+    k_strncpy(out_name, name, out_name_max - 1);
+    out_name[out_name_max - 1] = 0;
+    *out_dir = dir;
+    return 1;
+}
+
+static int term_eval_cond(const char *cond_in) {
+    char cond[TERM_MAX_COLS + 1];
+    char left[TERM_MAX_COLS + 1];
+    char right[TERM_MAX_COLS + 1];
+    const char *p;
+    int i = 0, j = 0;
+    k_strncpy(cond, cond_in ? cond_in : "", TERM_MAX_COLS);
+    cond[TERM_MAX_COLS] = 0;
+    term_trim(cond);
+    /* expand variables in condition */
+    {
+        char exp[TERM_MAX_COLS + 1];
+        term_var_expand(cond, exp, TERM_MAX_COLS + 1);
+        k_strncpy(cond, exp, TERM_MAX_COLS);
+        cond[TERM_MAX_COLS] = 0;
+        term_trim(cond);
+    }
+    if (!cond[0]) return 0;
+
+    /* -f <path> */
+    if (cond[0] == '-' && cond[1] == 'f' && (cond[2] == ' ' || cond[2] == '\t' || cond[2] == 0)) {
+        uint8_t dir;
+        char name[NWFS_NAME_LEN + 1];
+        nwfs_entry_t ent;
+        p = cond + 2;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) return 0;
+        if (term_parse_nwfs_path(p, &dir, name, NWFS_NAME_LEN + 1) < 0) return 0;
+        if (!name[0]) return 0;
+        return nwfs_stat_in(dir, name, &ent) == 1 ? 1 : 0;
+    }
+
+    /* find != or == */
+    for (i = 0; cond[i]; i++) {
+        if (cond[i] == '!' && cond[i + 1] == '=') {
+            for (j = 0; j < i && j < TERM_MAX_COLS; j++) left[j] = cond[j];
+            left[j] = 0; term_trim(left);
+            p = cond + i + 2; while (*p == ' ' || *p == '\t') p++;
+            k_strncpy(right, p, TERM_MAX_COLS); right[TERM_MAX_COLS] = 0; term_trim(right);
+            return k_streq(left, right) ? 0 : 1;
+        }
+        if (cond[i] == '=' && cond[i + 1] == '=') {
+            for (j = 0; j < i && j < TERM_MAX_COLS; j++) left[j] = cond[j];
+            left[j] = 0; term_trim(left);
+            p = cond + i + 2; while (*p == ' ' || *p == '\t') p++;
+            k_strncpy(right, p, TERM_MAX_COLS); right[TERM_MAX_COLS] = 0; term_trim(right);
+            return k_streq(left, right) ? 1 : 0;
+        }
+    }
+
+    /* truthy if not "0", "false" */
+    if (k_streq(cond, "0") || k_streq(cond, "false")) return 0;
+    return 1;
+}
+
+static int script_find_else_end(char lines[][TERM_MAX_COLS + 1], int start, int end, int *out_else, int *out_end) {
+    int depth = 0;
+    int i;
+    *out_else = -1;
+    *out_end = -1;
+    for (i = start; i <= end; i++) {
+        char t[TERM_MAX_COLS + 1];
+        k_strncpy(t, lines[i], TERM_MAX_COLS); t[TERM_MAX_COLS] = 0; term_trim(t);
+        if (k_strbeg(t, "if ") || k_streq(t, "if")) {
+            depth++;
+        } else if (k_streq(t, "else") && depth == 1 && *out_else < 0) {
+            *out_else = i;
+        } else if (k_streq(t, "end") || k_streq(t, "fi")) {
+            if (depth > 0) {
+                depth--;
+                if (depth == 0) { *out_end = i; return 1; }
+            }
+        }
+    }
+    return 0;
+}
+
+static int script_find_done(char lines[][TERM_MAX_COLS + 1], int start, int end, int *out_done) {
+    int depth = 0;
+    int i;
+    *out_done = -1;
+    for (i = start; i <= end; i++) {
+        char t[TERM_MAX_COLS + 1];
+        k_strncpy(t, lines[i], TERM_MAX_COLS); t[TERM_MAX_COLS] = 0; term_trim(t);
+        if (k_strbeg(t, "for ") || k_streq(t, "for") || k_strbeg(t, "while ") || k_streq(t, "while")) depth++;
+        else if (k_streq(t, "done")) {
+            if (depth > 0) {
+                depth--;
+                if (depth == 0) { *out_done = i; return 1; }
+            }
+        }
+    }
+    return 0;
+}
+
+static void script_exec_range(char lines[][TERM_MAX_COLS + 1], int start, int end, int *iter_budget);
+
+static void script_exec_range(char lines[][TERM_MAX_COLS + 1], int start, int end, int *iter_budget) {
+    int i = start;
+    while (i <= end) {
+        char line[TERM_MAX_COLS + 1];
+        char t[TERM_MAX_COLS + 1];
+        if (*iter_budget <= 0) { term_put("script: iteration limit reached", TC_RED); return; }
+        (*iter_budget)--;
+        k_strncpy(line, lines[i], TERM_MAX_COLS); line[TERM_MAX_COLS] = 0;
+        term_trim(line);
+        k_strncpy(t, line, TERM_MAX_COLS); t[TERM_MAX_COLS] = 0;
+
+        if (t[0] == 0 || t[0] == '#') { i++; continue; }
+
+        /* IF block */
+        if (k_strbeg(t, "if ") || k_streq(t, "if")) {
+            int else_idx = -1, end_idx = -1;
+            char cond[TERM_MAX_COLS + 1];
+            const char *p = t + 2;
+            while (*p == ' ' || *p == '\t') p++;
+            /* extract condition: up to " then" or whole rest */
+            cond[0] = 0;
+            {
+                /* find " then" suffix */
+                int k;
+                int then_pos = -1;
+                for (k = 0; p[k]; k++) {
+                    if ((p[k] == ' ' || p[k] == '\t') &&
+                        p[k+1]=='t' && p[k+2]=='h' && p[k+3]=='e' && p[k+4]=='n' &&
+                        (p[k+5] == 0 || p[k+5] == ' ' || p[k+5] == '\t')) { then_pos = k; break; }
+                }
+                if (then_pos >= 0) {
+                    int c = 0; for (k = 0; k < then_pos && c < TERM_MAX_COLS; k++) cond[c++] = p[k]; cond[c] = 0;
+                } else {
+                    k_strncpy(cond, p, TERM_MAX_COLS); cond[TERM_MAX_COLS] = 0;
+                }
+            }
+            if (!script_find_else_end(lines, i, end, &else_idx, &end_idx)) {
+                term_put("script: missing end for if", TC_RED);
+                return;
+            }
+            if (term_eval_cond(cond)) {
+                int body_end = (else_idx >= 0) ? (else_idx - 1) : (end_idx - 1);
+                if (body_end >= i + 1) script_exec_range(lines, i + 1, body_end, iter_budget);
+            } else if (else_idx >= 0) {
+                if (end_idx - 1 >= else_idx + 1) script_exec_range(lines, else_idx + 1, end_idx - 1, iter_budget);
+            }
+            i = end_idx + 1;
+            continue;
+        }
+
+        /* FOR block: for VAR in a b c */
+        if (k_strbeg(t, "for ")) {
+            int done_idx = -1;
+            char varname[VAR_NAME_LEN + 1];
+            char listbuf[TERM_MAX_COLS + 1];
+            const char *p = t + 4;
+            int vi = 0;
+            while (*p == ' ' || *p == '\t') p++;
+            while (*p && *p != ' ' && *p != '\t' && vi < VAR_NAME_LEN) varname[vi++] = *p++;
+            varname[vi] = 0;
+            while (*p == ' ' || *p == '\t') p++;
+            if (k_strbeg(p, "in ")) p += 3;
+            else if (k_strbeg(p, "in\t")) p += 3;
+            while (*p == ' ' || *p == '\t') p++;
+            /* expand list now */
+            term_var_expand(p, listbuf, TERM_MAX_COLS + 1);
+            if (!script_find_done(lines, i + 1, end, &done_idx)) {
+                term_put("script: missing done for for", TC_RED);
+                return;
+            }
+            {
+                /* iterate words in listbuf */
+                char *wp = listbuf;
+                int local_iters = 0;
+                while (*wp) {
+                    char word[64];
+                    int wi = 0;
+                    while (*wp == ' ' || *wp == '\t') wp++;
+                    if (!*wp) break;
+                    while (*wp && *wp != ' ' && *wp != '\t' && wi < 63) word[wi++] = *wp++;
+                    word[wi] = 0;
+                    term_var_set(varname, word);
+                    local_iters++;
+                    if (local_iters > SCRIPT_MAX_ITERS || *iter_budget <= 0) {
+                        term_put("script: for iteration limit reached", TC_RED);
+                        *iter_budget = 0;
+                        return;
+                    }
+                    if (done_idx - 1 >= i + 1) script_exec_range(lines, i + 1, done_idx - 1, iter_budget);
+                    if (*iter_budget <= 0) return;
+                }
+            }
+            i = done_idx + 1;
+            continue;
+        }
+
+        /* WHILE block */
+        if (k_strbeg(t, "while ")) {
+            int done_idx = -1;
+            char cond[TERM_MAX_COLS + 1];
+            const char *p = t + 6;
+            int local_iters = 0;
+            while (*p == ' ' || *p == '\t') p++;
+            k_strncpy(cond, p, TERM_MAX_COLS); cond[TERM_MAX_COLS] = 0;
+            if (!script_find_done(lines, i + 1, end, &done_idx)) {
+                term_put("script: missing done for while", TC_RED);
+                return;
+            }
+            while (term_eval_cond(cond)) {
+                local_iters++;
+                if (local_iters > SCRIPT_MAX_ITERS || *iter_budget <= 0) {
+                    term_put("script: while iteration limit reached", TC_RED);
+                    *iter_budget = 0;
+                    return;
+                }
+                if (done_idx - 1 >= i + 1) script_exec_range(lines, i + 1, done_idx - 1, iter_budget);
+                if (*iter_budget <= 0) return;
+            }
+            i = done_idx + 1;
+            continue;
+        }
+
+        /* normal command line (expansion is done in term_exec_str) */
+        term_exec_str(line, 1);
+        i++;
+    }
+}
+
+static void term_script_run(const char *arg) {
+    static uint8_t sbuf[NWFS_MAX_SIZE + 1];
+    static char s_lines[SCRIPT_MAX_LINES][TERM_MAX_COLS + 1];
+    uint16_t sz = 0;
+    uint8_t dir = NWFS_DIR_HOME;
+    char namebuf[NWFS_NAME_LEN + 1];
+    char argline[TERM_MAX_COLS + 1];
+    char script_name[NWFS_NAME_LEN + 1];
+    char saved_pos[10][64];
+    const char *name = 0;
+    const char *p;
+    int r;
+    int argc = 0;
+    int i;
+    int line_count = 0;
+
+    if (!arg || !arg[0]) { term_put("Usage: run <file.sh> [args...]", TC_AMBER); return; }
     if (g_script_depth >= SCRIPT_MAX_DEPTH) { term_put("run: script nesting too deep", TC_RED); return; }
 
-    if (arg[0] == '/') {
+    /* split script name and args */
+    k_strncpy(argline, arg, TERM_MAX_COLS); argline[TERM_MAX_COLS] = 0;
+    p = argline;
+    while (*p == ' ' || *p == '\t') p++;
+    i = 0;
+    while (*p && *p != ' ' && *p != '\t' && i < NWFS_NAME_LEN) script_name[i++] = *p++;
+    script_name[i] = 0;
+    while (*p == ' ' || *p == '\t') p++;
+
+    /* save all positional args */
+    for (i = 0; i < 10; i++) { k_strncpy(saved_pos[i], g_posargs[i], 63); saved_pos[i][63] = 0; }
+
+    /* parse positional args */
+    {
+        char *ap = (char *)p;
+        while (*ap && argc < 9) {
+            char tmp[64];
+            int ti = 0;
+            while (*ap == ' ' || *ap == '\t') ap++;
+            if (!*ap) break;
+            while (*ap && *ap != ' ' && *ap != '\t' && ti < 63) tmp[ti++] = *ap++;
+            tmp[ti] = 0;
+            argc++;
+            term_posarg_set(argc, tmp);
+        }
+    }
+    term_posarg_set(0, script_name);
+    for (i = argc + 1; i < 10; i++) term_posarg_set(i, "");
+
+    /* resolve path */
+    namebuf[0] = 0;
+    if (script_name[0] == '/') {
+        if (term_parse_nwfs_path(script_name, &dir, namebuf, NWFS_NAME_LEN + 1) < 0) {
+            term_put("run: unknown directory (use /sys, /home or /cache)", TC_RED);
+            goto restore_args;
+        }
+        name = namebuf;
+        if (!name[0]) { term_put("Usage: run <file.sh> [args...]", TC_AMBER); goto restore_args; }
         r = nwfs_load_in(dir, name, sbuf, NWFS_MAX_SIZE, &sz);
     } else {
         static const uint8_t dirs[3] = { NWFS_DIR_HOME, NWFS_DIR_SYS, NWFS_DIR_CACHE };
         int d;
+        name = script_name;
         r = -1;
         for (d = 0; d < 3; d++) {
             r = nwfs_load_in(dirs[d], name, sbuf, NWFS_MAX_SIZE, &sz);
             if (r == 1) { dir = dirs[d]; break; }
         }
     }
-    if (r == -1) { term_put("run: script not found in NWFS (/home /sys /cache)", TC_RED); return; }
-    if (r != 1) { term_put("run: cannot read script", TC_RED); return; }
+    if (r == -1) { term_put("run: script not found in NWFS (/home /sys /cache)", TC_RED); goto restore_args; }
+    if (r != 1) { term_put("run: cannot read script", TC_RED); goto restore_args; }
 
     {
         char out[TERM_MAX_COLS + 1];
@@ -161,37 +500,47 @@ static void term_script_run(const char *arg) {
         term_put(out, TC_CYAN);
     }
 
+    /* parse lines */
+    line_count = 0;
+    {
+        uint16_t pos = 0;
+        while (pos < sz && line_count < SCRIPT_MAX_LINES) {
+            int li = 0;
+            uint16_t startp = pos;
+            uint16_t endp2;
+            while (pos < sz && sbuf[pos] != '\n') pos++;
+            endp2 = pos;
+            if (pos < sz && sbuf[pos] == '\n') pos++;
+            if (endp2 > startp && sbuf[endp2 - 1] == '\r') endp2--;
+            while (startp < endp2 && li < TERM_MAX_COLS) {
+                uint8_t c = sbuf[startp++];
+                s_lines[line_count][li++] = (char)((c >= 32 && c < 127) ? c : ' ');
+            }
+            s_lines[line_count][li] = 0;
+            /* keep line (even comments/empty? we skip at exec) */
+            line_count++;
+        }
+    }
+
     g_script_depth++;
     {
-        uint16_t p = 0;
-        int lines = 0;
-        while (p < sz && lines < SCRIPT_MAX_LINES) {
-            char lbuf[TERM_MAX_COLS + 1];
-            int li = 0;
-            uint16_t start = p, end;
-            while (p < sz && sbuf[p] != '\n') p++;
-            end = p;
-            if (p < sz && sbuf[p] == '\n') p++;
-            if (end > start && sbuf[end - 1] == '\n') end--;
-            while (start < end && li < TERM_MAX_COLS) {
-                uint8_t c = sbuf[start++];
-                lbuf[li++] = (char)((c >= 32 && c < 127) ? c : ' ');
-            }
-            lbuf[li] = 0;
-            if (lbuf[0] == 0 || lbuf[0] == '#') continue;
-            lines++;
-            term_exec_str(lbuf, 1);
-        }
+        int budget = SCRIPT_MAX_ITERS;
+        script_exec_range(s_lines, 0, line_count - 1, &budget);
     }
     g_script_depth--;
     term_put("Script finished.", TC_DIM);
-}
 
-static void term_normalize_path_for_nwfs(const char *arg, char *out, int maxlen);
+restore_args:
+    for (i = 0; i < 10; i++) {
+        k_strncpy(g_posargs[i], saved_pos[i], 63);
+        g_posargs[i][63] = 0;
+    }
+}
 
 void term_exec_str(const char *input, int from_script) {
     char line[TERM_MAX_COLS + 1];
     char cmd[TERM_MAX_COLS + 1];
+    char expanded[TERM_MAX_COLS + 1];
     char *sp;
     const char *arg;
     int i, k;
@@ -201,8 +550,12 @@ void term_exec_str(const char *input, int from_script) {
     else { k_strcpy(line, STR_PROMPT); k_append(line, input); term_push(line, TC_ECHO); }
     term_scroll = 0;
 
-    i = 0; while (input[i] == ' ') i++;
-    k_strncpy(cmd, input + i, TERM_MAX_COLS + 1);
+    /* expand $VAR / $1..$9 before parsing */
+    term_var_expand(input ? input : "", expanded, TERM_MAX_COLS + 1);
+
+    i = 0; while (expanded[i] == ' ') i++;
+    k_strncpy(cmd, expanded + i, TERM_MAX_COLS);
+    cmd[TERM_MAX_COLS] = 0;
     { int n = k_strlen(cmd); while (n > 0 && cmd[n - 1] == ' ') cmd[--n] = 0; }
     if (cmd[0] && !from_script) term_add_history(cmd);
 
@@ -269,304 +622,214 @@ void term_exec_str(const char *input, int from_script) {
         term_clear();
         return;
     } else if (k_streq(cmd, "scan")) {
-        term_put("Scanning floppy A: (1.44 MB, 2880 sectors)...", TC_CYAN);
+        /* Real FDC sector scan (same approach as screen_bad_sectors) */
+        const block_dev_t *fdd = block_get(BLK_FDD0);
+        uint32_t total = (fdd && fdd->sector_count) ? fdd->sector_count : 2880u;
+        uint8_t sec[512];
+        uint16_t bad_list[32];
+        uint16_t slow_list[32];
         int bad = 0, good = 0, slow = 0;
+        int bad_n = 0, slow_n = 0;
         uint32_t t0 = nwos_ticks();
-        for (uint32_t lba = 0; lba < 2880; lba++) {
-            uint8_t buf[512];
+        uint32_t lba;
+        char out[TERM_MAX_COLS + 1];
+        char logbuf[512];
+
+        out[0] = 0;
+        k_append(out, "Scanning floppy A: (");
+        k_append_uint(out, total);
+        k_append(out, " sectors)...");
+        term_put(out, TC_CYAN);
+
+        for (lba = 0; lba < total; lba++) {
             uint32_t r0 = nwos_ticks();
-            if (!fdc_read_lba(lba, buf, 1)) {
+            if (!fdc_read_lba(lba, sec, 1)) {
                 bad++;
+                if (bad_n < 32) bad_list[bad_n++] = (uint16_t)lba;
             } else {
+                uint32_t dt = nwos_ticks() - r0;
                 good++;
-                uint32_t r1 = nwos_ticks();
-                uint32_t dt = r1 - r0;
-                /* slow if > 50ms per sector (~20 KB/s threshold) */
-                if (dt > 50000u) slow++;
+                /* slow sector: > 50 ms per sector (ticks are ms) */
+                if (dt > 50u) {
+                    slow++;
+                    if (slow_n < 32) slow_list[slow_n++] = (uint16_t)lba;
+                }
             }
         }
-        uint32_t elapsed = nwos_ticks() - t0;
-        term_put("Tracks 00-79 ... done", TC_TEXT);
-        char out[TERM_MAX_COLS + 1];
-        out[0] = 0;
-        k_append(out, "Result: "); k_append_uint(out, good); k_append(out, " good");
-        if (bad > 0) {
-            k_append(out, ", "); k_append_uint(out, bad); k_append(out, " bad");
-        }
-        if (slow > 0) {
-            k_append(out, ", "); k_append_uint(out, slow); k_append(out, " slow");
-        }
-        k_append(out, ". Elapsed: "); k_append_uint(out, elapsed / 1000); k_append(out, ".");
-        k_append_uint(out, elapsed % 1000); k_append(out, "s");
-        /* Average speed KB/s */
-        if (elapsed > 0) {
-            k_append(out, " speed ~"); k_append_uint(out, (good * 512) / (elapsed / 1000) / 1024); k_append(out, " KB/s");
-        }
-        term_put(out, bad > 0 || slow > 0 ? TC_RED : TC_GREEN);
-        if (bad > 0) {
-            term_put("Found bad sectors! Run fsck to check integrity.", TC_AMBER);
-        }
-        if (slow > 0) {
-            term_put("Some sectors are slow (timeout).", TC_AMBER);
-        }
-        if (bad == 0 && slow == 0) {
-            term_put("No bad sectors detected.", TC_GREEN);
-        }
-        /* Save log to /sys/scan.log */
+
         {
-            char logline[256];
-            logline[0] = 0;
-            k_append(logline, "scan: good="); k_append_uint(logline, good);
-            k_append(logline, " bad="); k_append_uint(logline, bad);
-            k_append(logline, " slow="); k_append_uint(logline, slow);
-            k_append(logline, " elapsed="); k_append_uint(logline, elapsed / 1000);
-            k_append(logline, "."); k_append_uint(logline, elapsed % 1000);
-            k_append(logline, " KBps=");
-            if (elapsed > 0) k_append_uint(logline, (good * 512) / (elapsed / 1000) / 1024);
-            k_append(logline, "\n");
-            nwfs_save("/sys/scan.log", logline, (uint16_t)k_strlen(logline));
+            uint32_t elapsed = nwos_ticks() - t0;
+            uint32_t sec_elapsed = elapsed / 1000u;
+            uint32_t ms_part = elapsed % 1000u;
+            uint32_t speed_kbps = 0;
+            if (elapsed > 0) speed_kbps = (good * 512u) / elapsed; /* bytes/ms == KB/s */
+
+            out[0] = 0;
+            k_append(out, "Result: ");
+            k_append_uint(out, (uint32_t)good);
+            k_append(out, " good, ");
+            k_append_uint(out, (uint32_t)bad);
+            k_append(out, " bad, ");
+            k_append_uint(out, (uint32_t)slow);
+            k_append(out, " slow. Elapsed: ");
+            k_append_uint(out, sec_elapsed);
+            k_append(out, ".");
+            k_append_uint(out, ms_part);
+            k_append(out, "s, speed ~");
+            k_append_uint(out, speed_kbps);
+            k_append(out, " KB/s");
+            term_put(out, (bad > 0 || slow > 0) ? TC_RED : TC_GREEN);
+
+            /* List bad sectors */
+            out[0] = 0;
+            k_append(out, "Bad sectors: ");
+            if (bad_n == 0) {
+                k_append(out, "none");
+            } else {
+                int i;
+                for (i = 0; i < bad_n; i++) {
+                    if (i) k_append(out, ",");
+                    k_append_uint(out, bad_list[i]);
+                }
+                if (bad > bad_n) k_append(out, ",...");
+            }
+            term_put(out, bad_n ? TC_RED : TC_GREEN);
+
+            /* List slow sectors */
+            out[0] = 0;
+            k_append(out, "Slow sectors: ");
+            if (slow_n == 0) {
+                k_append(out, "none");
+            } else {
+                int i;
+                for (i = 0; i < slow_n; i++) {
+                    if (i) k_append(out, ",");
+                    k_append_uint(out, slow_list[i]);
+                }
+                if (slow > slow_n) k_append(out, ",...");
+            }
+            term_put(out, slow_n ? TC_AMBER : TC_GREEN);
+
+            if (bad == 0 && slow == 0) term_put("No bad/slow sectors detected.", TC_GREEN);
+            else if (bad > 0) term_put("Found bad sectors! Run fsck to check integrity.", TC_AMBER);
+
+            /* Save log report to /sys/scan.log via NWFS API */
+            logbuf[0] = 0;
+            k_append(logbuf, "scan good=");
+            k_append_uint(logbuf, (uint32_t)good);
+            k_append(logbuf, " bad=");
+            k_append_uint(logbuf, (uint32_t)bad);
+            k_append(logbuf, " slow=");
+            k_append_uint(logbuf, (uint32_t)slow);
+            k_append(logbuf, " elapsed_ms=");
+            k_append_uint(logbuf, elapsed);
+            k_append(logbuf, " speed_kbps=");
+            k_append_uint(logbuf, speed_kbps);
+            k_append(logbuf, "\n");
+            if (bad_n > 0) {
+                int i;
+                k_append(logbuf, "bad=");
+                for (i = 0; i < bad_n && k_strlen(logbuf) < 470; i++) {
+                    if (i) k_append(logbuf, ",");
+                    k_append_uint(logbuf, bad_list[i]);
+                }
+                k_append(logbuf, "\n");
+            }
+            if (slow_n > 0) {
+                int i;
+                k_append(logbuf, "slow=");
+                for (i = 0; i < slow_n && k_strlen(logbuf) < 490; i++) {
+                    if (i) k_append(logbuf, ",");
+                    k_append_uint(logbuf, slow_list[i]);
+                }
+                k_append(logbuf, "\n");
+            }
+            {
+                int sr = nwfs_save_in(NWFS_DIR_SYS, "scan.log", logbuf, (uint16_t)k_strlen(logbuf));
+                if (sr > 0) term_put("Log saved to /sys/scan.log", TC_DIM);
+                else term_put("Warning: could not save /sys/scan.log", TC_AMBER);
+            }
         }
     } else if (k_streq(cmd, "echo")) {
-        const char *gt = 0, *p;
-        for (p = arg; *p; p++) if (*p == '>') { gt = p; break; }
+        const char *gt = 0;
+        const char *p2;
+        for (p2 = arg; *p2; p2++) if (*p2 == '>') { gt = p2; break; }
         if (gt) {
-            /* echo text > [/sys/|/home/|/cache/]FILE : save one line (with trailing newline) */
             char text[TERM_MAX_COLS + 2];
             char fname[NWFS_NAME_LEN + 1];
+            char fullpath[TERM_MAX_COLS + 1];
+            uint8_t dir = NWFS_DIR_HOME;
             int ti = 0, fr;
             const char *s = arg;
+            const char *path;
             while (s < gt && ti < TERM_MAX_COLS - 1) text[ti++] = *s++;
             while (ti > 0 && text[ti - 1] == ' ') ti--;
             text[ti++] = '\n';
             text[ti] = 0;
-            s = gt + 1; while (*s == ' ') s++;
-            /* Normalize path: strip /sys/, /home/, /cache/ prefix and map to NWFS dir */
-            if (k_strbeg(s, "/sys/")) {
-                k_strncpy(fname, s + 4, NWFS_NAME_LEN - 1); fname[NWFS_NAME_LEN - 1] = 0;
-            } else if (k_strbeg(s, "/home/")) {
-                k_strncpy(fname, s + 5, NWFS_NAME_LEN - 1); fname[NWFS_NAME_LEN - 1] = 0;
-            } else if (k_strbeg(s, "/cache/")) {
-                k_strncpy(fname, s + 6, NWFS_NAME_LEN - 1); fname[NWFS_NAME_LEN - 1] = 0;
+            path = gt + 1;
+            while (*path == ' ' || *path == '\t') path++;
+            if (term_parse_nwfs_path(path, &dir, fname, NWFS_NAME_LEN + 1) < 0 || !fname[0]) {
+                term_put("echo: bad path (use /sys, /home or /cache)", TC_RED);
             } else {
-                /* No prefix, just strip leading / if present */
-                if (s[0] == '/') { k_strncpy(fname, s + 1, NWFS_NAME_LEN - 1); fname[NWFS_NAME_LEN - 1] = 0; }
-                else { k_strncpy(fname, s, NWFS_NAME_LEN - 1); fname[NWFS_NAME_LEN - 1] = 0; }
+                fullpath[0] = 0;
+                k_append(fullpath, "/");
+                k_append(fullpath, nwfs_dir_name(dir));
+                k_append_ch(fullpath, '/');
+                k_append(fullpath, fname);
+                fr = nwfs_save_in(dir, fname, text, (uint16_t)ti);
+                if (fr == 1) {
+                    char out[TERM_MAX_COLS + 1];
+                    out[0] = 0; k_append(out, "Saved "); k_append(out, fullpath);
+                    k_append(out, " ("); k_append_uint(out, (uint32_t)ti); k_append(out, " bytes)");
+                    term_put(out, TC_GREEN);
+                } else if (fr == -2) term_put("echo: directory quota exceeded", TC_RED);
+                else if (fr == -1) term_put("echo: no free NWFS slots", TC_RED);
+                else term_put("echo: write error", TC_RED);
             }
-            /* Build full path: if no dir prefix, default to /home/ */
-            char fullpath[TERM_MAX_COLS + 1];
-            if (k_strbeg(fname, "/")) {
-                k_strncpy(fullpath, fname, TERM_MAX_COLS - 1);
-            } else {
-                k_strncpy(fullpath, "/home/", TERM_MAX_COLS);
-                fullpath[TERM_MAX_COLS] = 0;
-                /* append fname */
-                {
-                    int dlen = k_strlen(fullpath);
-                    int si2 = 0;
-                    while (fname[si2] && dlen < TERM_MAX_COLS) fullpath[dlen++] = fname[si2++];
-                    fullpath[dlen] = 0;
-                }
-            }
-            fullpath[TERM_MAX_COLS - 1] = 0;
-            fr = nwfs_save(fullpath, text, (uint16_t)ti);
-            if (fr == 1) {
-                char out[TERM_MAX_COLS + 1];
-                out[0] = 0; k_append(out, "Saved "); k_append(out, fullpath);
-                k_append(out, " ("); k_append_uint(out, (uint32_t)ti); k_append(out, " bytes)");
-                term_put(out, TC_GREEN);
-            } else if (fr == -2) term_put("echo: /home directory quota exceeded", TC_RED);
-            else if (fr == -1) term_put("echo: no free NWFS slots", TC_RED);
-            else term_put("echo: write error", TC_RED);
         } else {
             term_put(arg[0] ? arg : "", TC_WHITE);
         }
     } else if (k_streq(cmd, "set")) {
-        /* Usage: set VAR value */
-        if (!arg[0]) { term_put("Usage: set VAR value", TC_AMBER); }
-        else {
+        if (!arg[0]) {
+            int found = 0;
+            int vi;
+            for (vi = 0; vi < VAR_MAX; vi++) {
+                if (g_vars[vi][0]) {
+                    char out[TERM_MAX_COLS + 1];
+                    out[0] = 0;
+                    k_append(out, g_vars[vi]);
+                    k_append(out, "=");
+                    k_append(out, g_varvals[vi]);
+                    term_put(out, TC_TEXT);
+                    found = 1;
+                }
+            }
+            if (!found) term_put("(no variables set)", TC_DIM);
+        } else {
             char varname[VAR_NAME_LEN + 1];
             char val[TERM_MAX_COLS + 1];
             int vi = 0, vii = 0;
             while (arg[vi] == ' ') vi++;
-            while (arg[vi] && arg[vi] != ' ' && vi < VAR_NAME_LEN) { varname[vii++] = arg[vi++]; }
+            while (arg[vi] && arg[vi] != ' ' && vi < VAR_NAME_LEN) varname[vii++] = arg[vi++];
             varname[vii] = 0;
             while (arg[vi] == ' ') vi++;
-            int ti = 0;
-            while (arg[vi] && ti < TERM_MAX_COLS - 1) { val[ti++] = arg[vi++]; }
-            val[ti] = 0;
-            term_var_set(varname, val);
-            char out[TERM_MAX_COLS + 1];
-            out[0] = 0; k_append(out, "Set "); k_append(out, varname); k_append(out, "="); k_append(out, val);
-            term_put(out, TC_GREEN);
-        }
-    } else if (k_streq(cmd, "if")) {
-        /* Usage: if COND THEN...END  conditional execution */
-        if (!arg[0]) { term_put("Usage: if COND THEN...END", TC_AMBER); return; }
-        const char *then_str = "THEN";
-        const char *p = arg;
-        int found_theen = 0;
-        while (*p) {
-            if (k_strbeg(p, then_str)) { found_theen = 1; break; }
-            p++;
-        }
-        if (!found_theen) { term_put("Usage: if COND THEN...END", TC_AMBER); return; }
-        char cond[TERM_MAX_COLS + 1];
-        char body[TERM_MAX_COLS + 1];
-        int ci = 0, bi = 0;
-        p = (char *)arg;
-        while (*p && k_strncmp(p, then_str, 4) != 0) {
-            cond[ci++] = *p++;
-        }
-        cond[ci] = 0;
-        p += 4;
-        while (*p && bi < TERM_MAX_COLS - 1) {
-            while (*p == ' ') p++;
-            body[bi++] = *p++;
-        }
-        body[bi] = 0;
-        /* Evaluate simple condition */
-        int true_val = 0;
-        if (k_streq(cond, "")) {
-            true_val = 1;
-        } else if (k_strbeg(cond, "-f ")) {
-            /* File existence check: -f <path> */
-            char norm[TERM_MAX_COLS + 1];
-            const char *fpath = cond + 3;
-            while (*fpath == ' ') fpath++;
-            term_normalize_path_for_nwfs(fpath, norm, TERM_MAX_COLS + 1);
             {
-                nwfs_entry_t tmp;
-                true_val = nwfs_stat(norm, &tmp) ? 1 : 0;
-            }
-        } else {
-            int ne = k_strchr_idx(cond, '!');
-            int eq = k_strchr_idx(cond, '=');
-            if (ne >= 0 && cond[ne + 1] == '=') {
-                char left[VAR_NAME_LEN + 1];
-                char right[TERM_MAX_COLS + 1];
-                int li = 0, ri = 0, j = 0;
-                while (j < ne && cond[j] == ' ') j++;
-                while (j < ne && cond[j] != ' ' && li < VAR_NAME_LEN) { left[li++] = cond[j++]; }
-                left[li] = 0;
-                j = ne + 2;
-                while (cond[j] == ' ') j++;
-                while (cond[j] && cond[j] != ' ' && ri < TERM_MAX_COLS - 1) { right[ri++] = cond[j++]; }
-                right[ri] = 0;
+                int ti = 0;
+                while (arg[vi] && ti < TERM_MAX_COLS) { val[ti++] = arg[vi++]; }
+                val[ti] = 0;
+                term_var_set(varname, val);
                 {
-                    char right_exp[TERM_MAX_COLS + 1];
-                    term_var_expand(right, right_exp, TERM_MAX_COLS);
-                    if (!k_streq(left, right_exp)) true_val = 1;
-                }
-            } else if (eq >= 0) {
-                char left[VAR_NAME_LEN + 1];
-                char right[TERM_MAX_COLS + 1];
-                int li = 0, ri = 0, j = 0;
-                while (j < eq && cond[j] == ' ') j++;
-                while (j < eq && cond[j] != ' ' && li < VAR_NAME_LEN) { left[li++] = cond[j++]; }
-                left[li] = 0;
-                j = eq + 1;
-                while (cond[j] == ' ') j++;
-                while (cond[j] && cond[j] != ' ' && ri < TERM_MAX_COLS - 1) { right[ri++] = cond[j++]; }
-                right[ri] = 0;
-                {
-                    char right_exp[TERM_MAX_COLS + 1];
-                    term_var_expand(right, right_exp, TERM_MAX_COLS);
-                    if (k_streq(left, right_exp)) true_val = 1;
-                }
-            } else {
-                true_val = 0;
-            }
-        }
-        if (true_val) {
-            term_exec_str(body, 0);
-        }
-    } else if (k_streq(cmd, "for")) {
-        /* Usage: for VAR IN list...done  loop */
-        if (!arg[0]) { term_put("Usage: for VAR IN list...done", TC_AMBER); return; }
-        const char *done_str = "done";
-        char *p = (char *)arg;
-        int found_done = 0;
-        while (*p) {
-            if (k_strbeg(p, done_str)) { found_done = 1; break; }
-            p++;
-        }
-        if (!found_done) { term_put("Usage: for VAR IN list...done", TC_AMBER); return; }
-        char varname[VAR_NAME_LEN + 1];
-        char list[TERM_MAX_COLS + 1];
-        int vi = 0, li = 0;
-        p += 4; /* skip "for " */
-        while (*p == ' ') p++;
-        while (*p && *p != ' ' && *p != '	' && vi < VAR_NAME_LEN) { varname[vi++] = *p++; }
-        varname[vi] = 0;
-        li = 0; while (*p && li < TERM_MAX_COLS - 1) { list[li++] = *p++; }
-        list[li] = 0;
-        /* Parse list into words */
-        char *words[16];
-        int wc = 0;
-        char *wp = list;
-        while (*wp && wc < 16) {
-            while (*wp == ' ' || *wp == '	') wp++;
-            if (!*wp) break;
-            words[wc++] = wp;
-            while (*wp && *wp != ' ' && *wp != '	') wp++;
-            if (*wp) *wp++ = 0;
-        }
-        /* Execute loop body once per variable (simplified) */
-        int wi;
-        for (wi = 0; wi < wc; wi++) {
-            term_var_set(varname, words[wi]);
-            char vout[TERM_MAX_COLS + 1];
-            vout[0] = 0; k_append(vout, "for "); k_append(vout, varname); k_append(vout, " = "); k_append(vout, words[wi]);
-            term_put(vout, TC_CYAN);
-        }
-    } else if (k_streq(cmd, "while")) {
-        /* Usage: while COND...done  loop while condition true */
-        if (!arg[0]) { term_put("Usage: while COND...done", TC_AMBER); return; }
-        const char *done_str = "done";
-        char *p = (char *)arg;
-        int found_done = 0;
-        while (*p) {
-            if (k_strbeg(p, done_str)) { found_done = 1; break; }
-            p++;
-        }
-        if (!found_done) { term_put("Usage: while COND...done", TC_AMBER); return; }
-        char cond[TERM_MAX_COLS + 1];
-        char body[TERM_MAX_COLS + 1];
-        int ci = 0, bi = 0;
-        p = (char *)arg;
-        while (*p && k_strncmp(p, done_str, 4) != 0) {
-            cond[ci++] = *p++;
-        }
-        cond[ci] = 0;
-        /* Skip past "done" */
-        p += 4;
-        while (*p && bi < TERM_MAX_COLS - 1) {
-            body[bi++] = *p++;
-        }
-        body[bi] = 0;
-        /* Simple condition evaluation: check if variable is non-empty */
-        int true_val = 0;
-        if (k_strchr_idx(cond, '$') != -1) {
-            /* variable reference - check if set and non-empty */
-            char varname[VAR_NAME_LEN + 1];
-            int vi = 0, ci2 = 0;
-            while (cond[ci2] == ' ') ci2++;
-            if (cond[ci2] == '$') ci2++;
-            while (cond[ci2] && cond[ci2] != ' ' && vi < VAR_NAME_LEN) { varname[vi++] = cond[ci2++]; }
-            varname[vi] = 0;
-            {
-                int gi;
-                for (gi = 0; gi < VAR_MAX; gi++) {
-                    if (g_vars[gi][0] && k_streq(g_vars[gi], varname)) { true_val = 1; break; }
+                    char out[TERM_MAX_COLS + 1];
+                    out[0] = 0; k_append(out, varname); k_append(out, "="); k_append(out, val);
+                    term_put(out, TC_GREEN);
                 }
             }
-        } else {
-            /* non-empty string = true */
-            true_val = (cond[0] != 0);
         }
-        if (true_val) {
-            term_exec_str(body, 0);
-        }
+    } else if (k_streq(cmd, "if") || k_streq(cmd, "for") || k_streq(cmd, "while")) {
+        term_put("Control flow is supported inside .sh scripts (run <file.sh>).", TC_AMBER);
+        term_put("  if <cond> then ... [else ...] end", TC_DIM);
+        term_put("  for VAR in <list> ... done", TC_DIM);
+        term_put("  while <cond> ... done  (limit 1000)", TC_DIM);
     } else if (k_streq(cmd, "run") || k_streq(cmd, "sh")) {
         term_script_run(arg);
     } else if (k_streq(cmd, "time")) {
@@ -649,42 +912,51 @@ void term_exec_str(const char *input, int from_script) {
     } else if (k_streq(cmd, "cat")) {
         if (!arg[0]) { term_put("Usage: cat <file>", TC_AMBER); }
         else {
-            char norm_arg[TERM_MAX_COLS + 1];
-            term_normalize_path_for_nwfs(arg, norm_arg, TERM_MAX_COLS + 1);
+            uint8_t dir = NWFS_DIR_HOME;
+            char name[NWFS_NAME_LEN + 1];
             static uint8_t fbuf[NWFS_MAX_SIZE + 1];
             uint16_t sz = 0;
-            int r = nwfs_load(norm_arg, fbuf, NWFS_MAX_SIZE, &sz);
-            if (r == -1) term_put("cat: file not found", TC_RED);
-            else if (r == 0) term_put("cat: read error", TC_RED);
-            else {
-                uint16_t p = 0;
-                fbuf[sz] = 0;
-                while (p < sz) {
-                    char linebuf[TERM_MAX_COLS + 1];
-                    int li = 0;
-                    while (p < sz && fbuf[p] != '\n' && li < TERM_MAX_COLS) {
-                        char c = (char)fbuf[p++];
-                        if (c == '\r') continue;
-                        if ((uint8_t)c < 32 || (uint8_t)c > 126) c = '.';
-                        linebuf[li++] = c;
+            int r;
+            if (term_parse_nwfs_path(arg, &dir, name, NWFS_NAME_LEN + 1) < 0 || !name[0]) {
+                term_put("cat: bad path (use /sys, /home or /cache)", TC_RED);
+            } else {
+                r = nwfs_load_in(dir, name, fbuf, NWFS_MAX_SIZE, &sz);
+                if (r == -1) term_put("cat: file not found", TC_RED);
+                else if (r == 0) term_put("cat: read error", TC_RED);
+                else {
+                    uint16_t p = 0;
+                    fbuf[sz] = 0;
+                    while (p < sz) {
+                        char linebuf[TERM_MAX_COLS + 1];
+                        int li = 0;
+                        while (p < sz && fbuf[p] != '\n' && li < TERM_MAX_COLS) {
+                            char c = (char)fbuf[p++];
+                            if (c == '\r') continue;
+                            if ((uint8_t)c < 32 || (uint8_t)c > 126) c = '.';
+                            linebuf[li++] = c;
+                        }
+                        if (p < sz && fbuf[p] == '\n') p++;
+                        linebuf[li] = 0;
+                        term_put(linebuf, TC_TEXT);
+                        if (term_line_count >= TERM_SCROLL - 1) break; /* avoid flooding */
                     }
-                    if (p < sz && fbuf[p] == '\n') p++;
-                    linebuf[li] = 0;
-                    term_put(linebuf, TC_TEXT);
-                    if (term_line_count >= TERM_SCROLL - 1) break; /* avoid flooding */
+                    if (sz == 0) term_put("(empty file)", TC_DIM);
                 }
-                if (sz == 0) term_put("(empty file)", TC_DIM);
             }
         }
     } else if (k_streq(cmd, "rm")) {
         if (!arg[0]) { term_put("Usage: rm <file>", TC_AMBER); }
         else {
-            char norm_arg[TERM_MAX_COLS + 1];
-            term_normalize_path_for_nwfs(arg, norm_arg, TERM_MAX_COLS + 1);
-            int r = nwfs_delete(norm_arg);
-            if (r == 1) term_put("File deleted.", TC_GREEN);
-            else if (r == -1) term_put("rm: file not found", TC_RED);
-            else term_put("rm: delete error", TC_RED);
+            uint8_t dir = NWFS_DIR_HOME;
+            char name[NWFS_NAME_LEN + 1];
+            if (term_parse_nwfs_path(arg, &dir, name, NWFS_NAME_LEN + 1) < 0 || !name[0]) {
+                term_put("rm: bad path (use /sys, /home or /cache)", TC_RED);
+            } else {
+                int r = nwfs_delete_in(dir, name);
+                if (r == 1) term_put("File deleted.", TC_GREEN);
+                else if (r == -1) term_put("rm: file not found", TC_RED);
+                else term_put("rm: delete error", TC_RED);
+            }
         }
     } else if (k_streq(cmd, "df")) {
         nwfs_info_t info;
@@ -1017,24 +1289,6 @@ void term_exec_str(const char *input, int from_script) {
 }
 
 void term_exec(void) { term_exec_str(term_input, 0); }
-
-static void term_normalize_path_for_nwfs(const char *arg, char *out, int maxlen) {
-    if (!arg || !arg[0]) { out[0] = 0; return; }
-    if (k_strbeg(arg, "/sys/")) {
-        k_strncpy(out, arg + 4, maxlen - 1);
-        out[maxlen - 1] = 0;
-    } else if (k_strbeg(arg, "/home/")) {
-        k_strncpy(out, arg + 5, maxlen - 1);
-        out[maxlen - 1] = 0;
-    } else if (k_strbeg(arg, "/cache/")) {
-        k_strncpy(out, arg + 6, maxlen - 1);
-        out[maxlen - 1] = 0;
-    } else {
-        if (arg[0] == '/') k_strncpy(out, arg + 1, maxlen - 1);
-        else k_strncpy(out, arg, maxlen - 1);
-        out[maxlen - 1] = 0;
-    }
-}
 
 void term_strip_leading_slash(char *s) {
     if (s[0] == '/') memmove(s, s + 1, k_strlen(s));

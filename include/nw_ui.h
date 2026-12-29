@@ -79,7 +79,7 @@ int config_save(void);
 /* Desktop icons and menus */
 #define ICON_W 88
 #define ICON_H 84
-#define ICON_COUNT 13
+#define ICON_COUNT 14
 
 void desktop_draw_wallpaper(void);
 void desktop_draw_icons(void);
@@ -106,7 +106,7 @@ int  ctx_menu_h(void);
 int  ctx_item_at(int mx, int my);
 
 /* start menu layout constants exposed for kernel */
-#define SM_L 8
+#define SM_L 9
 #define SM_R 5
 extern const int SM_L_APP[SM_L];
 extern const int SM_R_APP[SM_R];

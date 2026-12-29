@@ -279,8 +279,31 @@ void screen_file_recovery(void)
 void screen_install_hdd(void)
 {
     const block_dev_t *hd = block_get(BLK_HDD0);
+    const block_dev_t *fd = block_get(BLK_FDD0);
     char line[128];
+    uint8_t buf[512];
+    uint32_t lba;
+    uint32_t kernel_sectors;
+    uint32_t need_sectors;
+    int y;
+    int ok;
+
     bm_begin("Install NWdisketteOS to HDD");
+    y = 72;
+
+    /* Stage 0: check source and target devices */
+    line[0] = 0;
+    k_append(line, "Source: BLK_FDD0 (floppy): ");
+    if (fd && fd->present && block_is_ready(BLK_FDD0)) {
+        k_append(line, "ready (");
+        k_append_uint(line, fd->sector_count);
+        k_append(line, " sectors)");
+    } else {
+        k_append(line, "not available");
+    }
+    draw_text_t(32, y, line, (fd && fd->present) ? 0x5CE68Au : 0xFF7B72u, 1);
+    y += 20;
+
     line[0] = 0;
     k_append(line, "Target: BLK_HDD0 (ATA primary master): ");
     if (hd && hd->present && block_is_ready(BLK_HDD0)) {
@@ -288,34 +311,188 @@ void screen_install_hdd(void)
     } else {
         k_append(line, "not available");
     }
-    draw_text_t(32, 76, line, (hd && hd->present) ? 0x5CE68Au : 0xFF7B72u, 1);
-    if (hd && hd->present && block_is_ready(BLK_HDD0)) {
-        line[0] = 0;
-        k_append(line, "Capacity: ");
-        k_append_uint(line, hd->sector_count);
-        k_append(line, " sectors (");
-        k_append_uint(line, hd->sector_count / 2048u);
-        k_append(line, " MB)");
-        draw_text_t(32, 98, line, 0xD7E0EEu, 1);
-        if (g_ata_model[0]) {
-            line[0] = 0;
-            k_append(line, "Model: ");
-            k_append(line, g_ata_model);
-            draw_text_t(32, 118, line, 0x7C8BA6u, 1);
-        }
-        /* Check if already installed by looking for our boot sector signature */
-        static uint8_t test_buf[512];
-        if (!block_read(BLK_HDD0, 0, test_buf, 1)) {
-            draw_text_t(32, 130, "Reading LBA 0: FAILED", 0xFF7B72u, 1);
-        } else if (test_buf[510] == 0x55 && test_buf[511] == 0xAA) {
-            draw_text_t(32, 130, "NWdisketteOS already installed on HDD0 (boot signature found).", 0x5CE68Au, 1);
-        } else {
-            draw_text_t(32, 130, "No NWdisketteOS installation found on HDD0. Ready to install.", 0x7C8BA6u, 1);
-        }
-        draw_text_t(32, 146, "Press ENTER to start installation, or ESC to cancel.", 0x7C8BA6u, 1);
-    } else {
-        draw_text_t(32, 108, "Attach build/hdd.img as IDE primary master and reboot.", 0x7C8BA6u, 1);
+    draw_text_t(32, y, line, (hd && hd->present && block_is_ready(BLK_HDD0)) ? 0x5CE68Au : 0xFF7B72u, 1);
+    y += 20;
+
+    if (!(fd && fd->present && block_is_ready(BLK_FDD0))) {
+        draw_text_t(32, y, "Error: source floppy BLK_FDD0 is not ready. Installation aborted.", 0xFF7B72u, 1);
+        bm_end();
+        return;
     }
+
+    if (!(hd && hd->present && block_is_ready(BLK_HDD0))) {
+        draw_text_t(32, y, "Error: target HDD BLK_HDD0 is not ready. Installation aborted.", 0xFF7B72u, 1);
+        draw_text_t(32, y + 18, "Attach build/hdd.img as IDE primary master and reboot.", 0x7C8BA6u, 1);
+        bm_end();
+        return;
+    }
+
+    line[0] = 0;
+    k_append(line, "HDD capacity: ");
+    k_append_uint(line, hd->sector_count);
+    k_append(line, " sectors (");
+    k_append_uint(line, hd->sector_count / 2048u);
+    k_append(line, " MB)");
+    draw_text_t(32, y, line, 0xD7E0EEu, 1);
+    y += 20;
+
+    if (g_ata_model[0]) {
+        line[0] = 0;
+        k_append(line, "ATA model: ");
+        k_append(line, g_ata_model);
+        draw_text_t(32, y, line, 0x7C8BA6u, 1);
+        y += 20;
+    }
+
+    kernel_sectors = NWFS_DIR_LBA - 5; /* LBA 5..599 */
+    need_sectors = 1000 + kernel_sectors; /* up to end of backup kernel */
+
+    if (hd->sector_count < need_sectors) {
+        line[0] = 0;
+        k_append(line, "Error: HDD too small (need at least ");
+        k_append_uint(line, need_sectors);
+        k_append(line, " sectors). Installation aborted.");
+        draw_text_t(32, y, line, 0xFF7B72u, 1);
+        bm_end();
+        return;
+    }
+
+    line[0] = 0;
+    k_append(line, "Required sectors: ");
+    k_append_uint(line, need_sectors);
+    k_append(line, " (boot+stage2+kernel+backup). Size OK.");
+    draw_text_t(32, y, line, 0x5CE68Au, 1);
+    y += 28;
+
+    draw_text_t(32, y, "Press ENTER to start installation, or ESC to cancel.", 0xF6C177u, 1);
+    swap_buffers();
+
+    kbd_flush();
+    g_last_key = KEY_NONE;
+    g_last_char = 0;
+    for (;;) {
+        input_poll();
+        if (g_last_key == KEY_ENTER || g_last_char == '\n' || g_last_char == '\r') break;
+        if (g_last_key == KEY_ESC || g_last_char == 27) {
+            draw_text_t(32, y + 20, "Installation cancelled by user.", 0xF6C177u, 1);
+            bm_end();
+            return;
+        }
+        cpu_idle();
+    }
+    kbd_flush();
+    g_last_key = KEY_NONE;
+    g_last_char = 0;
+
+    y += 24;
+    draw_text_t(32, y, "Starting installation...", 0x56D4E8u, 1);
+    y += 22;
+    swap_buffers();
+
+    /* Stage 1: copy boot sector LBA 0 */
+    draw_text_t(32, y, "[1/5] Copying boot sector (LBA 0)...", 0xD7E0EEu, 1);
+    swap_buffers();
+    ok = (block_read(BLK_FDD0, 0, buf, 1) == 1) && (block_write(BLK_HDD0, 0, buf, 1) == 1);
+    draw_text_t(360, y, ok ? "OK" : "FAILED", ok ? 0x5CE68Au : 0xFF7B72u, 1);
+    y += 20;
+    swap_buffers();
+    if (!ok) {
+        draw_text_t(32, y, "Error: failed to copy boot sector. Installation aborted.", 0xFF7B72u, 1);
+        bm_end();
+        return;
+    }
+
+    /* Stage 2: copy stage2 LBA 1..4 */
+    draw_text_t(32, y, "[2/5] Copying stage2 (LBA 1..4)...", 0xD7E0EEu, 1);
+    swap_buffers();
+    ok = 1;
+    for (lba = 1; lba <= 4 && ok; lba++) {
+        if (block_read(BLK_FDD0, lba, buf, 1) != 1) ok = 0;
+        else if (block_write(BLK_HDD0, lba, buf, 1) != 1) ok = 0;
+    }
+    draw_text_t(360, y, ok ? "OK" : "FAILED", ok ? 0x5CE68Au : 0xFF7B72u, 1);
+    y += 20;
+    swap_buffers();
+    if (!ok) {
+        draw_text_t(32, y, "Error: failed to copy stage2. Installation aborted.", 0xFF7B72u, 1);
+        bm_end();
+        return;
+    }
+
+    /* Stage 3: copy main kernel LBA 5 .. NWFS_DIR_LBA-1 */
+    line[0] = 0;
+    k_append(line, "[3/5] Copying kernel (LBA 5..");
+    k_append_uint(line, NWFS_DIR_LBA - 1);
+    k_append(line, ")...");
+    draw_text_t(32, y, line, 0xD7E0EEu, 1);
+    swap_buffers();
+    ok = 1;
+    for (lba = 5; lba < NWFS_DIR_LBA && ok; lba++) {
+        if (block_read(BLK_FDD0, lba, buf, 1) != 1) ok = 0;
+        else if (block_write(BLK_HDD0, lba, buf, 1) != 1) ok = 0;
+    }
+    draw_text_t(360, y, ok ? "OK" : "FAILED", ok ? 0x5CE68Au : 0xFF7B72u, 1);
+    y += 20;
+    swap_buffers();
+    if (!ok) {
+        draw_text_t(32, y, "Error: failed to copy kernel. Installation aborted.", 0xFF7B72u, 1);
+        bm_end();
+        return;
+    }
+
+    /* Stage 4: copy backup kernel LBA 1000 .. 1000+kernel_sectors-1 */
+    line[0] = 0;
+    k_append(line, "[4/5] Copying backup kernel (LBA 1000..");
+    k_append_uint(line, 1000 + kernel_sectors - 1);
+    k_append(line, ")...");
+    draw_text_t(32, y, line, 0xD7E0EEu, 1);
+    swap_buffers();
+    ok = 1;
+    for (lba = 0; lba < kernel_sectors && ok; lba++) {
+        if (block_read(BLK_FDD0, 1000 + lba, buf, 1) != 1) ok = 0;
+        else if (block_write(BLK_HDD0, 1000 + lba, buf, 1) != 1) ok = 0;
+    }
+    draw_text_t(440, y, ok ? "OK" : "FAILED", ok ? 0x5CE68Au : 0xFF7B72u, 1);
+    y += 20;
+    swap_buffers();
+    if (!ok) {
+        draw_text_t(32, y, "Error: failed to copy backup kernel. Installation aborted.", 0xFF7B72u, 1);
+        bm_end();
+        return;
+    }
+
+    /* Stage 5: clone NWFS (LBA 600..728) from FDD0 to HDD0 */
+    draw_text_t(32, y, "[5/5] Cloning NWFS (LBA 600..728)...", 0xD7E0EEu, 1);
+    swap_buffers();
+    {
+        char report[160];
+        int rc;
+        report[0] = 0;
+        rc = nwfs_clone(BLK_FDD0, BLK_HDD0, 0, report, (int)sizeof(report)); /* real clone (not dry-run) */
+        if (rc < 0) {
+            draw_text_t(360, y, "FAILED", 0xFF7B72u, 1);
+            y += 20;
+            swap_buffers();
+            if (report[0]) {
+                draw_text_t(32, y, report, 0xFF7B72u, 1);
+                y += 20;
+            }
+            draw_text_t(32, y, "Error: NWFS clone failed (errors/CRC). Installation aborted.", 0xFF7B72u, 1);
+            bm_end();
+            return;
+        }
+        draw_text_t(360, y, "OK", 0x5CE68Au, 1);
+        y += 20;
+        swap_buffers();
+        if (report[0]) {
+            draw_text_t(32, y, report, 0x7C8BA6u, 1);
+            y += 20;
+            swap_buffers();
+        }
+    }
+
+    draw_text_t(32, y, "Installation complete: NWdisketteOS installed on HDD0.", 0x5CE68Au, 1);
+    draw_text_t(32, y + 18, "Reboot the computer without the floppy disk to boot from HDD.", 0xF6C177u, 1);
     bm_end();
 }
 

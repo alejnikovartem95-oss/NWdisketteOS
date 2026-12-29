@@ -10,6 +10,8 @@ ISO_TOOL := $(shell command -v genisoimage 2>/dev/null || command -v mkisofs 2>/
 
 KERNEL_SRCS := $(wildcard kernel/*.c)
 GUI_SRCS    := $(wildcard gui/*.c)
+GUI_SRCS    += gui/browser.c
+GUI_SRCS    := $(sort $(GUI_SRCS))
 KERNEL_OBJS := $(patsubst kernel/%.c,build/%.o,$(KERNEL_SRCS))
 GUI_OBJS    := $(patsubst gui/%.c,build/%.o,$(GUI_SRCS))
 APP_OBJS    := $(KERNEL_OBJS) $(GUI_OBJS)
