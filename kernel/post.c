@@ -112,9 +112,9 @@ static const char *rec_audio_mode_name(int m)
 static const char *rec_net_mode_name(int m)
 {
     switch (m) {
-        case 1: return "Native NIC driver";
-        case 2: return "PCI scan fallback";
-        case 3: return "Manual network mode";
+        case 1: return "Primary PCI NIC (e1000/RTL8139)";
+        case 2: return "Loopback Virtual NIC 127.0.0.1";
+        case 3: return "Offline Mode (network off)";
         default: return "default";
     }
 }
@@ -153,8 +153,8 @@ static const char *rec_net_mode_short(int m)
 {
     switch (m) {
         case 1: return "NIC";
-        case 2: return "PCI";
-        case 3: return "Manual";
+        case 2: return "Loop";
+        case 3: return "Off";
         default: return "def";
     }
 }
@@ -810,7 +810,7 @@ enum {
 
 static int post_ps2_wait_write(void)
 {
-    uint32_t t = 100000;
+    uint32_t t = 10000;
     while (t--) {
         if ((inb(0x64) & 0x02) == 0) return 1;
     }
@@ -819,7 +819,7 @@ static int post_ps2_wait_write(void)
 
 static int post_ps2_wait_read(void)
 {
-    uint32_t t = 100000;
+    uint32_t t = 10000;
     while (t--) {
         if ((inb(0x64) & 0x01) != 0) return 1;
     }

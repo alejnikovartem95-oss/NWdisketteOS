@@ -239,9 +239,11 @@ static int rec_run_test(int family, int idx) {
         return 1; /* Silent mode requires no sound hardware. */
     }
     if (family == 4) { /* Network */
+        /* Primary PCI NIC first, then hardware-independent loopback and
+         * offline fallbacks. Never probe non-existent PCI ports here. */
         if (idx == 0) return g_nic_ok;
-        if (idx == 1) return g_pci_count > 0;
-        return 0;
+        if (idx == 1) return 1; /* Loopback Virtual NIC 127.0.0.1 */
+        return 1;               /* Offline Mode (network disabled) */
     }
     if (family == 5) { /* VM GPU */
         if (idx == 0) {
@@ -261,7 +263,7 @@ static int rec_run_test(int family, int idx) {
             if ((d & (1u << 4)) == 0) return 0; /* CPUID TSC bit */
             {
                 uint32_t lo1, hi1, lo2, hi2;
-                volatile int spin = 20000;
+                volatile int spin = 2000;
                 __asm__ __volatile__("rdtsc" : "=a"(lo1), "=d"(hi1));
                 while (spin-- > 0) {}
                 __asm__ __volatile__("rdtsc" : "=a"(lo2), "=d"(hi2));
@@ -379,6 +381,7 @@ static void rec_draw_screen(const char *component, const char *detail,
     } else if (family == 4) {
         recs[nrec++] = "- Check Ethernet cable and switch/router link LED.";
         recs[nrec++] = "- Enable onboard LAN in BIOS setup.";
+        recs[nrec++] = "- If no NIC: Loopback 127.0.0.1 or Offline mode.";
     } else if (family == 5) {
         recs[nrec++] = "- VM GPU: use VBE Safe 800x600x32 first.";
         recs[nrec++] = "- Fallback to VGA 640x480 if VBE is rejected.";
@@ -491,9 +494,9 @@ int post_driver_recovery_screen(const char *component, const char *detail,
     } else if (recovery_kind == 3 || rec_contains(component, "NIC") ||
                rec_contains(component, "Network")) {
         family = 4;
-        names[0] = "Native NIC driver";
-        names[1] = "PCI scan fallback";
-        names[2] = "Manual network mode";
+        names[0] = "Primary PCI NIC (e1000/RTL8139)";
+        names[1] = "Loopback Virtual NIC 127.0.0.1";
+        names[2] = "Offline Mode (network off)";
         count = 3;
     }
 
