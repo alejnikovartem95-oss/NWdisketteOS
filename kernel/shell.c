@@ -16,6 +16,7 @@
 #include "block.h"
 #include "nw_bsod.h"
 #include "ps2.h"
+#include "nw_elf.h"
 
 /* --- variable support -------------------------------------------------- */
 #define VAR_MAX 32
@@ -121,6 +122,7 @@ const Cmd TERM_CMDS[TERM_NCMD] = {
     { "echo",   "echo [text] [> file]" },
     { "set",    "set [VAR value]     list/set variables" },
     { "run",    "run <file.sh>" },
+    { "elf",    "elf <file.elf> run ELF32 in ring 3" },
     { "if",     "if COND THEN...END  conditional execution" },
     { "for",    "for VAR IN list...done  loop"} ,
     { "while",  "while COND...done   loop while condition true"} ,
@@ -840,6 +842,19 @@ void term_exec_str(const char *input, int from_script) {
         term_put("  while <cond> ... done  (limit 1000)", TC_DIM);
     } else if (k_streq(cmd, "run") || k_streq(cmd, "sh")) {
         term_script_run(arg);
+    } else if (k_streq(cmd, "elf") || k_streq(cmd, "exec")) {
+        uint8_t edir = NWFS_DIR_HOME;
+        char ename[NWFS_NAME_LEN + 1];
+        char emsg[96];
+        int pr, er;
+        if (!arg[0]) {
+            term_put("Usage: elf <file.elf>", TC_AMBER);
+        } else if ((pr = term_parse_nwfs_path(arg, &edir, ename, (int)sizeof(ename))) <= 0) {
+            term_put("elf: bad path", TC_RED);
+        } else {
+            er = elf32_run_in(edir, ename, emsg, (int)sizeof(emsg));
+            term_put(emsg, er == 1 ? TC_GREEN : (er == 0 ? TC_RED : TC_AMBER));
+        }
     } else if (k_streq(cmd, "time")) {
         int hh, mm, ss, d, mo, y, w;
         char out[TERM_MAX_COLS + 1];

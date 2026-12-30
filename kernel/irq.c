@@ -5,6 +5,7 @@
 #include "nw_lib.h"
 #include "task.h"
 #include "nw_bsod.h"
+#include "nw_elf.h"
 
 /* -------------------------------------------------------------------------- */
 /* Interrupt controller, PIT timebase, CMOS RTC                               */
@@ -155,6 +156,8 @@ void isr_exception_handler(isr_frame_t *f) {
     r.ebp = f->ebp;
     r.esp = f->esp_dummy;
     r.cr2 = cr2;
+    if ((f->cs & 3u) == 3u && elf32_user_active())
+        elf32_handle_fault(f->vec, f->err, f->eip, cr2);
     bsod_exception(f->vec, f->err, &r);
 }
 
@@ -214,9 +217,13 @@ typedef struct {
 
 uint32_t syscall_dispatch(syscall_regs_t *r) {
     switch (r->eax) {
-        case 0: /* sys_exit */ task_exit(); return 0;
+        case 0: /* sys_exit */
+            if (elf32_user_active()) elf32_user_exit(r->ebx);
+            task_exit();
+            return 0;
         case 1: /* sys_yield */ /* cooperative: real switch happens on next IRQ0; mark via yield flag not needed */ return 0;
         case 2: /* sys_getpid */ return (uint32_t)task_getpid();
+        case 3: /* sys_write(ebx=buf, ecx=len) */ return elf32_user_write((const char *)(uintptr_t)r->ebx, r->ecx);
         default: return (uint32_t)-1;
     }
 }

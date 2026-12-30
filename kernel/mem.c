@@ -1,7 +1,7 @@
 #include "mem.h"
 
 #define HEAP_START ((uint32_t)0x00400000u)
-#define HEAP_END   ((uint32_t)0x20000000u) /* 512 MB total RAM top */
+#define HEAP_END   ((uint32_t)0x08000000u) /* reserve 128..512 MB for ring-3 user space */
 #define HEAP_SIZE  (HEAP_END - HEAP_START)
 #define HEAP_MAGIC 0x4B484452u /* 'KHDR' */
 
