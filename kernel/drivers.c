@@ -1211,8 +1211,6 @@ int nic_recv(uint8_t *out, int maxlen) {
 extern void kbd_ring_push(uint8_t b);
 extern void mouse_ring_push(uint8_t b);
 
-static int g_mouse_hw_inited = 0;
-
 /* IRQ12 (PS/2 mouse) unmasking is handled by kernel/ps2.c::ps2_mouse_init_gui().
  * The mouse_hw_init function has been moved to the isolated PS/2 module. */
 

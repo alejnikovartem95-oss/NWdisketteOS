@@ -84,7 +84,7 @@ void win_toggle_max(Window *w);
 /* Desktop icons and menus */
 #define ICON_W 88
 #define ICON_H 84
-#define ICON_COUNT 13
+#define ICON_COUNT 15
 
 void desktop_draw_wallpaper(void);
 void desktop_draw_icons(void);

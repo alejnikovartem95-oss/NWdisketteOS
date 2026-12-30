@@ -37,15 +37,15 @@ int config_load(void){
 
 static void display_btn_rect(const Window *w, int i, int *bx, int *by, int *bw, int *bh) {
     int x0 = w->x + 1, y0 = w->y + TITLE_H, iw = w->w - 2;
-    *bw = (iw - 32) / 2; *bh = 28;
+    *bw = (iw - 32) / 2; *bh = 24;
     *bx = x0 + 12 + (i % 2) * (*bw + 8);
-    *by = y0 + 72 + (i / 2) * 34;
+    *by = y0 + 38 + (i / 2) * 28;
 }
 static void theme_btn_rect(const Window *w, int i, int *bx, int *by, int *bw, int *bh) {
     int x0 = w->x + 1, y0 = w->y + TITLE_H, iw = w->w - 2;
-    *bw = (iw - 40) / 3; *bh = 28;
+    *bw = (iw - 40) / 3; *bh = 24;
     *bx = x0 + 12 + i * (*bw + 8);
-    *by = y0 + 238;
+    *by = y0 + 168;
 }
 
 void draw_display(const Window *w) {
@@ -55,25 +55,25 @@ void draw_display(const Window *w) {
     out[0]=0; k_append(out,"Mode "); k_append_uint(out,(uint32_t)g_fb_w); k_append_ch(out,'x'); k_append_uint(out,(uint32_t)g_fb_h);
     k_append(out,"  UI "); k_append_uint(out,(uint32_t)g_sw); k_append_ch(out,'x'); k_append_uint(out,(uint32_t)g_sh);
     draw_text_t(x0+12,y0+10,out,0x93C5FD,1);
-    draw_text_t(x0+12,y0+30,"Resolution:",0xF6C177,1);
+    draw_text_t(x0+12,y0+24,"Resolution:",0xF6C177,1);
     for (i=0;i<8;i++){ int bx,by,bw,bh; char lbl[20]; int cur=0;
         display_btn_rect(w,i,&bx,&by,&bw,&bh);
         if(i<7){ lbl[0]=0; k_append_uint(lbl,(uint32_t)DISP_PRESETS[i][0]); k_append_ch(lbl,'x'); k_append_uint(lbl,(uint32_t)DISP_PRESETS[i][1]); cur=(g_fb_w==DISP_PRESETS[i][0]&&g_fb_h==DISP_PRESETS[i][1]); }
         else { lbl[0]=0; k_append(lbl,"Native "); k_append_uint(lbl,(uint32_t)g_native_w); k_append_ch(lbl,'x'); k_append_uint(lbl,(uint32_t)g_native_h); cur=(g_fb_w==g_native_w&&g_fb_h==g_native_h); }
         draw_bevel_button(bx,by,bw,bh,lbl,cur);
     }
-    draw_text_t(x0+12,y0+214,"Theme:",0xF6C177,1);
+    draw_text_t(x0+12,y0+154,"Theme:",0xF6C177,1);
     for(i=0;i<3;i++){ int bx,by,bw,bh; theme_btn_rect(w,i,&bx,&by,&bw,&bh); draw_bevel_button(bx,by,bw,bh,tn[i],g_theme==i); }
     /* screensaver + config */
     out[0]=0; k_append(out,"SS: "); k_append_uint(out,(uint32_t)g_ss_timeout); k_append(out,"s");
-    draw_text_t(x0+12,y0+272,out,0xD7E0EE,1);
-    draw_bevel_button(x0+220,y0+266,50,24,"20s",g_ss_timeout==20);
-    draw_bevel_button(x0+276,y0+266,50,24,"60s",g_ss_timeout==60);
+    draw_text_t(x0+124,y0+208,out,0xD7E0EE,1);
+    draw_bevel_button(x0+220,y0+200,50,24,"20s",g_ss_timeout==20);
+    draw_bevel_button(x0+276,y0+200,50,24,"60s",g_ss_timeout==60);
     /* PC Speaker toggle */
-    draw_bevel_button(x0+12,y0+266,80,26,g_speaker_on ? "Speaker: ON" : "Speaker: OFF", g_speaker_on);
-    draw_bevel_button(x0+12,y0+300,80,26,"SaveCfg",0);
-    draw_bevel_button(x0+100,y0+300,80,26,"LoadCfg",0);
-    draw_text_t(x0+190,y0+306,g_display_msg,0x8FA6C7,1);
+    draw_bevel_button(x0+12,y0+200,104,24,g_speaker_on ? "Speaker: ON" : "Speaker: OFF", g_speaker_on);
+    draw_bevel_button(x0+12,y0+234,80,24,"SaveCfg",0);
+    draw_bevel_button(x0+100,y0+234,80,24,"LoadCfg",0);
+    draw_text_t(x0+190,y0+242,g_display_msg,0x8FA6C7,1);
     (void)ih;
 }
 
@@ -87,16 +87,16 @@ void handle_display_click(Window *w, int mx, int my) {
         return;
     }
     for(i=0;i<3;i++){ int bx,by,bw,bh; theme_btn_rect(w,i,&bx,&by,&bw,&bh); if(!point_in_rect(mx,my,bx,by,bw,bh)) continue; g_theme=i; k_strcpy(g_display_msg, i==0?"Blue":(i==1?"Luna":"Hacker")); return; }
-    if(point_in_rect(mx,my,x0+220,y0+266,50,24)){ g_ss_timeout=20; k_strcpy(g_display_msg,"SS 20s"); return; }
-    if(point_in_rect(mx,my,x0+276,y0+266,50,24)){ g_ss_timeout=60; k_strcpy(g_display_msg,"SS 60s"); return; }
+    if(point_in_rect(mx,my,x0+220,y0+200,50,24)){ g_ss_timeout=20; k_strcpy(g_display_msg,"SS 20s"); return; }
+    if(point_in_rect(mx,my,x0+276,y0+200,50,24)){ g_ss_timeout=60; k_strcpy(g_display_msg,"SS 60s"); return; }
     /* PC Speaker toggle */
-    if(point_in_rect(mx,my,x0+12,y0+266,80,26)){ 
+    if(point_in_rect(mx,my,x0+12,y0+200,104,24)){ 
         g_speaker_on = !g_speaker_on;
         if (g_speaker_on) speaker_beep(440, 100); else speaker_off();
         k_strcpy(g_display_msg, g_speaker_on?"Speaker: ON":"Speaker: OFF"); 
         return; 
     }
 
-    if(point_in_rect(mx,my,x0+12,y0+300,80,26)){ k_strcpy(g_display_msg, config_save()?"Saved.":"Save err"); return; }
-    if(point_in_rect(mx,my,x0+100,y0+300,80,26)){ k_strcpy(g_display_msg, config_load()?"Loaded.":"Load err"); return; }
+    if(point_in_rect(mx,my,x0+12,y0+234,80,24)){ k_strcpy(g_display_msg, config_save()?"Saved.":"Save err"); return; }
+    if(point_in_rect(mx,my,x0+100,y0+234,80,24)){ k_strcpy(g_display_msg, config_load()?"Loaded.":"Load err"); return; }
 }

@@ -44,6 +44,7 @@ extern int note_name_len;
 extern int note_name_focus;
 extern char g_note_msg[48];
 void note_set_text(const char *t);
+void note_set_dir(uint8_t dir);
 void draw_notepad(const Window *w);
 void handle_notepad_click(Window *w, int mx, int my);
 int  handle_notepad_key(int key, char ch);
@@ -60,6 +61,14 @@ int  handle_files_key(int key, char ch);
 extern char g_files_msg[96];
 extern int files_sel;
 void files_refresh_saved(void);
+
+/* NWFS Explorer (dedicated NWFS file manager) */
+void nwfs_explorer_open(void);
+void nwfs_explorer_refresh(void);
+int  nwfs_explorer_esc(void);
+void draw_nwfs_explorer(const Window *w);
+void handle_nwfs_click(Window *w, int mx, int my, int dbl);
+int  handle_nwfs_key(int key, char ch);
 
 /* Display settings */
 int  config_save(void);

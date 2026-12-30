@@ -144,6 +144,8 @@ const Cmd TERM_CMDS[TERM_NCMD] = {
     { "net",    "network" },
     { "ping",   "ping" },
     { "dns",    "dns" },
+    { "ps",     "list tasks" },
+    { "kill",   "kill <pid>" },
     { "about",  "about" },
     { "reboot", "reboot" },
     { "shutdown", "shutdown" }
@@ -1076,6 +1078,7 @@ void term_exec_str(const char *input, int from_script) {
         else if (k_streq(arg, "monitor") || k_streq(arg, "mon")) app = APP_MONITOR;
         else if (k_streq(arg, "welcome")) app = APP_WELCOME;
         else if (k_streq(arg, "files") || k_streq(arg, "floppy")) app = APP_FILES;
+        else if (k_streq(arg, "nwfs") || k_streq(arg, "explorer") || k_streq(arg, "nwfs-explorer")) app = APP_NWFS;
         else if (k_streq(arg, "mines") || k_streq(arg, "minesweeper")) app = APP_MINES;
         else if (k_streq(arg, "display")) app = APP_DISPLAY;
         else if (k_streq(arg, "devices") || k_streq(arg, "devmgr") || k_streq(arg, "drivers")) app = APP_DEVICES;
@@ -1084,7 +1087,7 @@ void term_exec_str(const char *input, int from_script) {
         else if (k_streq(arg, "help")) app = APP_HELP;
         else if (k_streq(arg, "settings") || k_streq(arg, "config")) app = APP_SETTINGS;
         else if (k_streq(arg, "hex") || k_streq(arg, "hexview")) app = APP_HEXVIEW;
-        if (app < 0) term_put("Usage: open <...|clock|paint|help|hexview|settings>", TC_AMBER);
+        if (app < 0) term_put("Usage: open <...|clock|paint|help|hexview|settings|nwfs>", TC_AMBER);
         else { open_app(app); term_put("Starting application...", TC_GREEN); }
     } else if (k_streq(cmd, "res")) {
         if (arg[0] == 0) {
@@ -1330,16 +1333,4 @@ void term_strip_leading_slash(char *s) {
     if (s[0] == '/') memmove(s, s + 1, k_strlen(s));
 }
 
-/* Stubs to satisfy linker for pre-existing unresolved symbols outside shell.c.
- * These are not owned by shell.c but are provided here to keep the build linkable
- * when this file is the only allowed edit target. */
-int install_hdd_copy(int *out_ok) {
-    if (out_ok) *out_ok = 0;
-    return 0;
-}
-
-void handle_mouse_click(int mx, int my, int dbl) {
-    (void)mx;
-    (void)my;
-    (void)dbl;
-}
+/* GUI click dispatch lives in gui/wm.c (handle_mouse_click). */

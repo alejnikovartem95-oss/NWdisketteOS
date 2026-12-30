@@ -38,12 +38,12 @@
 Общее для GUI:
 - Рабочий стол с иконками, taskbar, Start menu, контекстным меню ПКМ, окнами (перетаскивание за заголовок, двойной клик по заголовку = maximize/restore, кнопки minimize/maximize/close).
 - Taskbar: кнопка Start, список окон, tray-иконки (Devices / Files / Terminal / Clock) + часы.
-- Start menu: Programs (`Terminal`, `Notepad`, `Paint`, `Calculator`, `Minesweeper`, `HexView`, `Help`, `Welcome`), System (`Floppy A:`, `Display`, `Settings`, `Devices`, `Monitor`), кнопки `Reboot`, `Shutdown`.
+- Start menu: Programs (`Terminal`, `Notepad`, `Paint`, `Calculator`, `Minesweeper`, `HexView`, `Help`, `Welcome`), System (`NWFS Explorer`, `Floppy A:`, `Display`, `Settings`, `Devices`, `Monitor`), кнопки `Reboot`, `Shutdown`.
 - Контекстное меню рабочего стола (ПКМ): `Terminal`, `Floppy A:`, `Display Settings`, `Screensaver`, `Reboot`, `Shut Down`.
 - Глобально: `Esc` закрывает Start menu; если меню закрыто — закрывает активное окно; если окон нет — выход из desktop loop обратно в Boot Manager.
 - Screensaver запускается по таймауту бездействия (настраивается в Display). Выход из screensaver — любая клавиша/движение мыши/кнопка мыши.
 
-### Список приложений (14)
+### Список приложений (15)
 
 1. **Terminal (`nwsh`)**
    - Что делает: shell с командами ОС, история команд, автодополнение по `Tab`, прокрутка вывода.
@@ -61,57 +61,63 @@
    - Горячие клавиши: `↑/↓` выбор, `Enter` открыть, `Del` или `D` удалить выбранный NWFS-файл. Двойной клик мышью открывает.
    - Данные на дискете: читает список NWFS; удаляет файлы NWFS; открывает текстовые файлы в Notepad.
 
-4. **Paint**
+4. **NWFS Explorer**
+   - Что делает: отдельный проводник для NWFS (не смешивается с виртуальными записями Floppy A:). Вкладки `/sys`, `/home`, `/cache`, `/root` с квотами, список файлов (имя/размер/тип/дата), строка выбранного файла и статистика слотов/байт.
+   - Горячие клавиши: `↑/↓/Home/End/PgUp/PgDn` выбор, `Enter` открыть текстовый файл в Notepad (с правильным каталогом), `Tab` следующий каталог, `N` создать, `R` переименовать, `C` копировать, `M` переместить, `Del`/`D` удалить (с подтверждением), `Ctrl+L` обновить. В диалогах: `Enter` OK, `Esc`/`Ctrl+C` отмена, `Backspace`/`Ctrl+U` редактирование строки.
+   - Кнопки: `New`, `Open`, `Rename`, `Copy`, `Move`, `Delete`, `Check` (fsck), `Refresh`; вкладки каталогов; двойной клик по строке открывает файл.
+   - Данные на дискете: читает/создаёт/переименовывает/копирует/перемещает/удаляет файлы NWFS во всех каталогах, запускает `nwfs_fsck`, открывает текстовые файлы в Notepad.
+
+5. **Paint**
    - Что делает: растровый редактор 160x100 (палитра 16 цветов), инструменты Pen/Eraser/Fill/Clear, Save/Load на дискету.
    - Управление: мышь (рисование/клик по кнопкам и палитре), drag для рисования.
    - Данные на дискете: сохраняет/загружает изображение в фиксированную область LBA `544..575` (32 сектора, с заголовком `NWPN`).
 
-5. **Calculator**
+6. **Calculator**
    - Что делает: простой калькулятор (+, -, *, /, C, =).
    - Горячие клавиши: цифры, `+ - * / =`, `C/c` очистка, `Enter` (=), `Backspace` (очистка).
    - Данные на дискете: не сохраняет.
 
-6. **Minesweeper**
+7. **Minesweeper**
    - Что делает: сапёр 9x9, 10 мин, флаги, авто-раскрытие пустых областей, кнопка `New Game`.
    - Управление: ЛКМ открыть клетку/кнопку New Game, ПКМ поставить/снять флаг. Клавиша `R` — новая игра.
    - Данные на дискете: не сохраняет.
 
-7. **HexView**
+8. **HexView**
    - Что делает: hex-просмотрщик сырого сектора дискеты (512 байт), навигация по LBA.
    - Горячие клавиши: `←/↑` предыдущий сектор, `→/↓/Enter` следующий, `PgUp` -16, `PgDn` +16, `Home` LBA 0, `End` LBA 2879.
    - Кнопки: `<`, `>`, `-16`, `+16`, `0`, `2879`.
    - Данные на дискете: читает сектора напрямую через FDC.
 
-8. **Device Manager / Devices**
+9. **Device Manager / Devices**
    - Что делает: показывает обнаруженные устройства/драйверы (Video, Input PS/2/USB HID, PCI, USB, Network NIC/MAC/IP, заметка о Wi-Fi).
    - Горячие клавиши: нет специальных (окно просмотра).
    - Данные на дискете: не сохраняет.
 
-9. **Task Manager / Monitor**
+10. **Task Manager / Monitor**
    - Что делает: монитор CPU (синтетическая загрузка), история CPU, RAM/heap, uptime, список окон; можно выбрать окно и закрыть его кнопкой `Close`.
    - Управление: мышь (выбор строки окна, кнопка Close).
    - Данные на дискете: не сохраняет.
 
-10. **Clock**
+11. **Clock**
     - Что делает: аналоговые часы + цифровое время/дата (RTC/CMOS).
     - Горячие клавиши: нет.
     - Данные на дискете: не сохраняет.
 
-11. **Help**
+12. **Help**
     - Что делает: краткая встроенная справка по командам/раскладке диска/приложениям.
     - Горячие клавиши: нет.
     - Данные на дискете: не сохраняет.
 
-12. **Display (Display Settings)**
+13. **Display (Display Settings)**
     - Что делает: смена видеорежима (DISPI/VBE runtime), темы, таймаут screensaver, вкл/выкл PC Speaker, сохранение/загрузка конфига.
     - Управление: кнопки режимов (`800x600`, `1024x768`, `1280x720`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`, `Native`), темы (`Blue`, `Luna`, `Hacker`), `SS 20s/60s`, `Speaker: ON/OFF`, `SaveCfg`, `LoadCfg`.
     - Данные на дискете: сохраняет/загружает конфиг в LBA `252` (1 сектор, сигнатура `NWCF`).
 
-13. **Settings**
+14. **Settings**
     - Что делает: пункт-алиас для Display Settings (в коде открывает Display).
     - Данные на дискете: те же, что у Display.
 
-14. **Welcome**
+15. **Welcome**
     - Что делает: приветственное окно с краткой информацией о системе/режиме.
     - Горячие клавиши: `Enter` закрывает окно. Кнопка `OK` мышью тоже закрывает.
 
@@ -165,7 +171,7 @@
 - `beep [freq] [ms]` — сигнал PC Speaker (по умолчанию 880 Hz / 150 ms).  
   Примеры: `beep` / `beep 1200 200`
 - `open <app>` — открыть приложение GUI.  
-  Поддерживаемые имена: `terminal|term`, `notepad|note`, `calc|calculator`, `monitor|mon`, `welcome`, `files|floppy`, `mines|minesweeper`, `display|settings|config`, `devices|devmgr|drivers`, `clock|calendar|time`, `paint`, `help`, `hex|hexview`.  
+  Поддерживаемые имена: `terminal|term`, `notepad|note`, `calc|calculator`, `monitor|mon`, `welcome`, `files|floppy`, `nwfs|explorer|nwfs-explorer`, `mines|minesweeper`, `display|settings|config`, `devices|devmgr|drivers`, `clock|calendar|time`, `paint`, `help`, `hex|hexview`.  
   Примеры: `open terminal` / `open hexview` / `open clock`
 - `about` — короткая информация об ОС.
 - `reboot` — перезагрузка через контроллер клавиатуры (`0x64 <- 0xFE`).

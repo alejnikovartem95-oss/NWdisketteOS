@@ -153,12 +153,13 @@ void draw_files(const Window *w) {
 }
 
 void handle_files_click(Window *w, int mx, int my, int dbl) {
-    int x0 = w->x + 1, y0 = w->y + TITLE_H, iw = w->w - 2;
+    int x0 = w->x + 1, y0 = w->y + TITLE_H, iw = w->w - 2, ih = w->h - TITLE_H - 1;
     int r, total;
     if (mx < x0 + 8 || mx > x0 + iw - 8) return;
     total = files_total_count();
     for (r = 0; r < total; r++) {
         int ry = y0 + 58 + r * 22;
+        if (ry + 22 > y0 + ih - 24) break; /* keep hit-testing in sync with draw_files */
         if (point_in_rect(mx, my, x0 + 8, ry, iw - 16, 20)) {
             if (files_sel == r && dbl) files_open_selected();
             else if (dbl) { files_sel = r; files_open_selected(); }

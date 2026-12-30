@@ -93,6 +93,25 @@ static uint8_t nwfs_norm_dir(uint8_t dir) {
     return NWFS_DIR_HOME;
 }
 
+static int nwfs_valid_name(const char *name) {
+    int i;
+    if (!name || !name[0]) return 0;
+    for (i = 0; name[i]; i++) {
+        if (i >= NWFS_NAME_LEN - 1) return 0;
+    }
+    return 1;
+}
+
+static int nwfs_find_slot(uint8_t *sec, uint8_t dir, const char *name) {
+    int i;
+    dir = nwfs_norm_dir(dir);
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) return i;
+    }
+    return -1;
+}
+
 static void nwfs_fill_entry(nwfs_disk_entry_t *e, const char *name, uint16_t size,
                             uint8_t type, uint8_t dir, uint16_t year, uint8_t month, uint8_t day) {
     nwfs_memzero(e, sizeof(*e));
@@ -184,7 +203,7 @@ int nwfs_save_meta_in(uint8_t dir, const char *name, const void *data, uint16_t 
                       uint16_t year, uint8_t month, uint8_t day) {
     static uint8_t sec[512];
     static uint8_t buf[512];
-    int i, slot = -1, free_slot = -1;
+    int i, slot = -1, free_slot = -1, write_slot;
     uint16_t left = size;
     const uint8_t *p = (const uint8_t*)data;
     int replacing_same = 0;
@@ -196,22 +215,26 @@ int nwfs_save_meta_in(uint8_t dir, const char *name, const void *data, uint16_t 
 
     for (i = 0; i < NWFS_MAX_FILES; i++) {
         nwfs_disk_entry_t *e = nwfs_ent(sec, i);
-        if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) { slot = i; replacing_same = 1; break; }
-        if (!e->used && free_slot < 0) free_slot = i;
+        if (slot < 0 && e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) { slot = i; replacing_same = 1; }
+        else if (!e->used && free_slot < 0) free_slot = i;
     }
     if (slot < 0) slot = free_slot;
     if (slot < 0) return -1;
     if (!nwfs_quota_ok(dir, slot, replacing_same)) return -2; /* quota exceeded */
 
+    /* Atomic replace: write new data to a free slot first, then switch directory entry.
+     * If data write fails, the old file remains intact. */
+    write_slot = (replacing_same && free_slot >= 0) ? free_slot : slot;
     for (i = 0; i < NWFS_SLOT_SECTORS; i++) {
         uint16_t j, chunk = left > 512 ? 512 : left;
         for (j = 0; j < 512; j++) buf[j] = 0;
         for (j = 0; j < chunk; j++) buf[j] = p[j];
-        if (!block_write(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + i), buf, 1)) return 0;
+        if (!block_write(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + write_slot * NWFS_SLOT_SECTORS + i), buf, 1)) return 0;
         if (left > 512) { left -= 512; p += 512; } else { left = 0; p += chunk; }
     }
 
-    nwfs_fill_entry(nwfs_ent(sec, slot), name, size, type, dir, year, month, day);
+    if (replacing_same && write_slot != slot) nwfs_memzero(nwfs_ent(sec, slot), sizeof(nwfs_disk_entry_t));
+    nwfs_fill_entry(nwfs_ent(sec, write_slot), name, size, type, dir, year, month, day);
     sec[4] = 3;
     return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
 }
@@ -291,6 +314,58 @@ int nwfs_delete_in(uint8_t dir, const char *name) {
     return -1;
 }
 int nwfs_delete(const char *name) { return nwfs_delete_in(NWFS_DIR_HOME, name); }
+
+int nwfs_rename_in(uint8_t dir, const char *old_name, const char *new_name) {
+    static uint8_t sec[512];
+    int old_slot, new_slot;
+    if (!nwfs_valid_name(old_name) || !nwfs_valid_name(new_name)) return -3;
+    dir = nwfs_norm_dir(dir);
+    if (!nwfs_read_dir(sec)) return 0;
+    old_slot = nwfs_find_slot(sec, dir, old_name);
+    if (old_slot < 0) return -1;
+    if (nwfs_name_eq(old_name, new_name)) return 1;
+    new_slot = nwfs_find_slot(sec, dir, new_name);
+    if (new_slot >= 0) return -2;
+    nwfs_name_copy(nwfs_ent(sec, old_slot)->name, new_name);
+    sec[4] = 3;
+    return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+}
+
+int nwfs_move_in(uint8_t src_dir, const char *name, uint8_t dst_dir) {
+    static uint8_t sec[512];
+    int slot;
+    if (!nwfs_valid_name(name)) return -1;
+    src_dir = nwfs_norm_dir(src_dir);
+    dst_dir = nwfs_norm_dir(dst_dir);
+    if (src_dir == dst_dir) return 1;
+    if (!nwfs_read_dir(sec)) return 0;
+    slot = nwfs_find_slot(sec, src_dir, name);
+    if (slot < 0) return -1;
+    if (nwfs_find_slot(sec, dst_dir, name) >= 0) return -2;
+    if (nwfs_dir_count(dst_dir) >= nwfs_dir_quota(dst_dir)) return -3;
+    nwfs_ent(sec, slot)->dir_id = dst_dir;
+    sec[4] = 3;
+    return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+}
+
+int nwfs_copy_in(uint8_t src_dir, const char *name, uint8_t dst_dir, const char *dst_name) {
+    static uint8_t buf[NWFS_MAX_SIZE];
+    nwfs_entry_t src, dst;
+    uint16_t sz = 0;
+    int r;
+    if (!dst_name || !dst_name[0]) dst_name = name;
+    if (!nwfs_valid_name(name) || !nwfs_valid_name(dst_name)) return -4;
+    src_dir = nwfs_norm_dir(src_dir);
+    dst_dir = nwfs_norm_dir(dst_dir);
+    if (nwfs_stat_in(src_dir, name, &src) != 1) return -1;
+    if (nwfs_stat_in(dst_dir, dst_name, &dst) == 1) return -2;
+    if (nwfs_load_in(src_dir, name, buf, NWFS_MAX_SIZE, &sz) != 1) return 0;
+    r = nwfs_save_meta_in(dst_dir, dst_name, buf, sz, src.type, src.year, src.month, src.day);
+    if (r == 1) return 1;
+    if (r == -2) return -3;
+    if (r == -1) return -5;
+    return 0;
+}
 
 int nwfs_info(nwfs_info_t *out) {
     static uint8_t sec[512];

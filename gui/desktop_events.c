@@ -16,6 +16,7 @@ int handle_key_event(int key, char ch) {
     if (key == KEY_NONE) return 0;
     if (g_focus < 0 || g_focus >= g_win_count) return 0;
     w = &g_windows[g_focus];
+    if (!w->used || w->minimized) return 0;
     c = key_to_char(key, ch);
     if (w->type == APP_TERMINAL) {
         term_handle_key(key, ch);
@@ -38,6 +39,8 @@ int handle_key_event(int key, char ch) {
         return 0;
     } else if (w->type == APP_FILES) {
         return handle_files_key(key, ch);
+    } else if (w->type == APP_NWFS) {
+        return handle_nwfs_key(key, ch);
     } else if (w->type == APP_HEXVIEW) {
         if (key == KEY_LEFT || key == KEY_UP) { hexview_scroll(-1); return 1; }
         if (key == KEY_RIGHT || key == KEY_DOWN || key == KEY_ENTER) { hexview_scroll(1); return 1; }
@@ -85,29 +88,7 @@ int window_top_at(int mx, int my) {
     return -1;
 }
 
-static int handle_start_item(int item) {
-    if (item >= 0 && item < SM_L) {
-        g_start_open = 0; g_start_hover = -1;
-        open_app(SM_L_APP[item]);
-        return 0;
-    }
-    if (item >= SM_L && item < SM_L + SM_R) {
-        g_start_open = 0; g_start_hover = -1;
-        open_app(SM_R_APP[item - SM_L]);
-        return 0;
-    }
-    if (item == SM_L + SM_R) { /* Reboot (keyboard controller) */
-        outb(0x64, 0xFE);
-        for (;;) __asm__ __volatile__("cli; hlt");
-    }
-    if (item == SM_L + SM_R + 1) { /* Shutdown (ACPI/QEMU) */
-        g_start_open = 0; g_start_hover = -1;
-        system_poweroff();
-    }
-    return 0;
-}
-
-static void handle_ctx_item(int item) {
+void handle_ctx_item(int item) {
     g_ctx_open = 0; g_ctx_hover = -1;
     switch (item) {
         case 0: open_app(APP_TERMINAL); break;
@@ -119,5 +100,3 @@ static void handle_ctx_item(int item) {
         default: break;
     }
 }
-
-void screensaver_run(void);

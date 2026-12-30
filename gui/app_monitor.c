@@ -123,14 +123,16 @@ void draw_monitor(const Window *w) {
 
 void handle_monitor_click(Window *w, int mx, int my){
     int x0=w->x+1, y0=w->y+TITLE_H, iw=w->w-2, ih=w->h-TITLE_H-1;
-    int i, y = y0 + 140;
+    int i, y = y0 + 176;
     for(i=0;i<g_win_count && y < y0 + ih - 34; i++){
         if(!g_windows[i].used) continue;
         if(point_in_rect(mx,my,x0 + 12, y, iw - 24, 18)){
             g_monitor_sel = i;
             if(point_in_rect(mx,my,x0 + iw - 86, y + 1, 60, 16)){
-                /* force close selected window */
+                /* force close selected window and keep selection valid */
                 win_close(i);
+                if(g_monitor_sel == i) g_monitor_sel = -1;
+                else if(g_monitor_sel > i) g_monitor_sel--;
                 if(g_monitor_sel >= g_win_count) g_monitor_sel = g_win_count - 1;
             }
             return;

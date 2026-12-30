@@ -12,7 +12,6 @@
 extern int login_screen_active;
 #include "nw_shell.h"
 #include "drivers.h"
-extern int install_hdd_copy(int *out_ok); /* install NWdisketteOS to HDD0 */
 extern void post_screen_show(int safe_mode);
 #include "block.h"
 #include "mem.h"
@@ -93,42 +92,8 @@ void kernel_main(void) {
             selected = 3; screen_file_recovery();
             kbd_flush(); g_mouse_cycle = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
         } else if (g_last_char == '5') {
-            selected = 4;
-            /* Run installation in a loop until done or cancelled */
-            {
-                int installed = 0;
-                while (!installed) {
-                    installed = install_hdd_copy(&installed);
-                    if (!installed) {
-                        /* Retry or cancel */
-                        kbd_flush();
-                        g_last_key = KEY_NONE;
-                        g_last_char = 0;
-                        /* Wait for key */
-                        for (;;) {
-                            ps2_kbd_poll();
-                            input_poll();
-                            if (g_last_key != KEY_NONE || g_last_char != 0) break;
-                            cpu_idle();
-                        }
-                        if (g_last_key == KEY_ESC) break;
-                        /* Retry on ENTER */
-                        if (g_last_char != '\r' && g_last_char != KEY_ENTER) break;
-                    } else {
-                        term_put("Installation to HDD completed successfully!", TC_GREEN);
-                        /* Verify by trying to boot from HDD */
-                        g_safe_mode = 0; ensure_full_drivers(); post_screen_show(g_safe_mode); launch_gui_os();
-                        kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0;
-                        cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
-                    }
-                }
-                if (!installed) {
-                    term_put("Installation cancelled.", TC_AMBER);
-                }
-            }
+            selected = 4; screen_install_hdd();
             kbd_flush(); g_mouse_cycle = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
-        } else if (g_last_char == '4') {
-            selected = 3; screen_file_recovery();
         } else if (g_last_char == '6') {
             g_safe_mode = 0;
             post_screen_show(g_safe_mode);

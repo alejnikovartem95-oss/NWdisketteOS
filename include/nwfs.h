@@ -58,6 +58,14 @@ int  nwfs_load(const char *name, void *data, uint16_t max, uint16_t *out_size);
 int  nwfs_load_in(uint8_t dir, const char *name, void *data, uint16_t max, uint16_t *out_size);
 int  nwfs_delete(const char *name);
 int  nwfs_delete_in(uint8_t dir, const char *name);
+/* File-manager operations.
+ * rename: 1 ok, 0 I/O error, -1 not found, -2 target exists, -3 invalid name.
+ * move:   1 ok, 0 I/O error, -1 not found, -2 target exists, -3 quota/full.
+ * copy:   1 ok, 0 I/O error, -1 not found, -2 target exists,
+ *         -3 quota full, -4 invalid name, -5 table full. */
+int  nwfs_rename_in(uint8_t dir, const char *old_name, const char *new_name);
+int  nwfs_move_in(uint8_t src_dir, const char *name, uint8_t dst_dir);
+int  nwfs_copy_in(uint8_t src_dir, const char *name, uint8_t dst_dir, const char *dst_name);
 int  nwfs_stat(const char *name, nwfs_entry_t *out);
 int  nwfs_stat_in(uint8_t dir, const char *name, nwfs_entry_t *out);
 int  nwfs_info(nwfs_info_t *out);

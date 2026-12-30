@@ -8,4 +8,7 @@
 /* Window hit-testing */
 int window_top_at(int mx, int my);
 
+/* Desktop context menu activation */
+void handle_ctx_item(int item);
+
 #endif

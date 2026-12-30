@@ -308,6 +308,7 @@ int win_create(int type) {
     else if (type == APP_HEXVIEW) { k_strcpy(w->title, "HexView - Frost"); dw = 620; dh = 420; }
     else if (type == APP_SETTINGS) { k_strcpy(w->title, "Settings - Winter"); dw = 560; dh = 400; }
     else if (type == APP_BROWSER) { k_strcpy(w->title, "Browser - Snow"); dw = 600; dh = 400; }
+    else if (type == APP_NWFS) { k_strcpy(w->title, "NWFS Explorer"); dw = 720; dh = 460; }
     if (dw > g_sw - 16) dw = g_sw - 16;
     if (dh > top - 12) dh = top - 12;
     n = idx % 4;
@@ -335,6 +336,7 @@ void open_app(int type) {
     else if (type == APP_DISPLAY) k_strcpy(g_display_msg, "DISPI mode");
     else if (type == APP_SETTINGS) k_strcpy(g_settings_msg, g_kbd_layout ? "\203\256\342\256\242\256" : "Ready");
     else if (type == APP_BROWSER) browser_open();
+    else if (type == APP_NWFS) nwfs_explorer_open();
 }
 
 void draw_window_contents(const Window *w) {
@@ -354,6 +356,7 @@ void draw_window_contents(const Window *w) {
         case APP_HELP:     draw_help(w); break;
         case APP_HEXVIEW:  draw_hexview(w); break;
         case APP_BROWSER: draw_browser(w); break;
+        case APP_NWFS: draw_nwfs_explorer(w); break;
     }
 }
 
@@ -370,6 +373,7 @@ uint32_t app_accent(int type) {
         case APP_HELP: return 0x38BDF8;
         case APP_HEXVIEW: return 0xA78BFA;
         case APP_BROWSER: return 0xA78BFA;
+        case APP_NWFS: return 0x2DD4BF;
         case APP_MONITOR: return 0x60A5FA;
         case APP_WELCOME: return 0x60A5FA;
         default: return 0x60A5FA;
@@ -512,8 +516,8 @@ void draw_window_frame(const Window *w, int idx) {
 
 const int SM_L_APP[SM_L] = { APP_TERMINAL, APP_NOTEPAD, APP_PAINT, APP_CALC, APP_MINES, APP_HEXVIEW, APP_HELP, APP_WELCOME, APP_BROWSER };
 static const char *const SM_L_LBL[SM_L] = { "Terminal", "Notepad", "Paint", "Calculator", "Minesweeper", "HexView", "Help", "Welcome", "Browser" };
-const int SM_R_APP[SM_R] = { APP_FILES, APP_DISPLAY, APP_SETTINGS, APP_DEVICES, APP_MONITOR };
-static const char *const SM_R_LBL[SM_R] = { "Floppy A:", "Display", "Settings", "Devices", "Monitor" };
+const int SM_R_APP[SM_R] = { APP_NWFS, APP_FILES, APP_DISPLAY, APP_SETTINGS, APP_DEVICES, APP_MONITOR };
+static const char *const SM_R_LBL[SM_R] = { "NWFS Explorer", "Floppy A:", "Display", "Settings", "Devices", "Monitor" };
 
 int start_menu_w(void) { return 400; }
 int start_menu_h(void) { return 44 + 8 + SM_L * 28 + 10 + 34; }
@@ -691,23 +695,22 @@ void taskbar_button_rect(int i, int *bx, int *bw) {
     *bw = slot - 2;
 }
 
-static void wm_fallback_handle_click(void) {
-    int mx, my, top, i;
-    uint32_t now;
-    static uint32_t last_click_ms = 0;
-    static int last_click_x = -100, last_click_y = -100;
-    int dbl = 0;
+/* Main left-click dispatcher (called from desktop_loop before rendering). */
+void handle_mouse_click(int mx, int my, int dbl) {
+    int top, i;
 
-    if (!wm_left_press_edge()) return;
-    mx = g_mouse_x / g_scale;
-    my = g_mouse_y / g_scale;
-    now = ms_now();
-    if (last_click_ms && (uint32_t)(now - last_click_ms) < 400u &&
-        mx >= last_click_x - 4 && mx <= last_click_x + 4 &&
-        my >= last_click_y - 4 && my <= last_click_y + 4) dbl = 1;
-    last_click_ms = now;
-    last_click_x = mx;
-    last_click_y = my;
+    /* Desktop context menu open: it is drawn on top of everything. */
+    if (g_ctx_open) {
+        int item = ctx_item_at(mx, my);
+        if (item >= 0) {
+            handle_ctx_item(item);
+            return;
+        }
+        if (item == -2) return; /* padding inside menu: swallow click */
+        g_ctx_open = 0;
+        g_ctx_hover = -1;
+        /* fall through to normal hit-testing */
+    }
 
     /* Start menu open */
     if (g_start_open) {
@@ -826,6 +829,7 @@ static void wm_fallback_handle_click(void) {
             case APP_SETTINGS: handle_settings_click(w, mx, my); break;
             case APP_MONITOR:  handle_monitor_click(w, mx, my); break;
             case APP_BROWSER:  handle_browser_click(w, mx, my); break;
+            case APP_NWFS:     handle_nwfs_click(w, mx, my, dbl); break;
             default: break;
         }
         return;
@@ -1022,8 +1026,6 @@ void login_draw_and_handle(void) {
 void desktop_draw_taskbar(void) {
     int w = g_sw, h = g_sh, ty = h - 36, i;
     int tray_x = taskbar_tray_x();
-    /* Fallback click dispatch (runs during redraw; shell.c handler is a stub). */
-    wm_fallback_handle_click();
     uint32_t panel = (g_theme==2)?0x0A1410:(g_theme==1?0x245DCC:0xC8CEDA);
     uint32_t p_hi = (g_theme==2)?0x1E3A28:(g_theme==1?0x4D8AF0:0xF6F8FC);
     uint32_t p_lo = (g_theme==2)?0x06100A:(g_theme==1?0x153A8A:0x6B7688);

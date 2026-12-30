@@ -57,18 +57,6 @@ void draw_window_frame(const Window *w, int idx);
 void handle_mouse_click(int mx, int my, int dbl);
 void handle_right_click(int mx, int my);
 int  handle_key_event(int key, char ch);
-void draw_window_frame(const Window *w, int idx);
-void handle_mouse_click(int mx, int my, int dbl);
-void handle_right_click(int mx, int my);
-int  handle_key_event(int key, char ch);
-void draw_window_frame(const Window *w, int idx);
-void handle_mouse_click(int mx, int my, int dbl);
-void handle_right_click(int mx, int my);
-int  handle_key_event(int key, char ch);
-void draw_window_frame(const Window *w, int idx);
-void handle_mouse_click(int mx, int my, int dbl);
-void handle_right_click(int mx, int my);
-int  handle_key_event(int key, char ch);
 
 /* Desktop loop / screensaver API */
 void desktop_loop(void);
@@ -83,7 +71,7 @@ void login_draw_and_handle(void);
 /* Desktop icons and menus */
 #define ICON_W 88
 #define ICON_H 84
-#define ICON_COUNT 14
+#define ICON_COUNT 15
 
 void desktop_draw_wallpaper(void);
 void desktop_snow_tick(void);
@@ -114,7 +102,7 @@ int  ctx_item_at(int mx, int my);
 
 /* start menu layout constants exposed for kernel */
 #define SM_L 9
-#define SM_R 5
+#define SM_R 6
 extern const int SM_L_APP[SM_L];
 extern const int SM_R_APP[SM_R];
 

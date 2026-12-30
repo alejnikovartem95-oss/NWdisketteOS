@@ -26,6 +26,13 @@ static void note_browse_refresh(void) {
     if (note_browse_count < 0) note_browse_count = 0;
 }
 
+void note_set_dir(uint8_t dir) {
+    if (dir != NWFS_DIR_SYS && dir != NWFS_DIR_HOME && dir != NWFS_DIR_CACHE && dir != NWFS_DIR_ROOT)
+        dir = NWFS_DIR_HOME;
+    note_dir = dir;
+    note_browse_refresh();
+}
+
 void draw_notepad(const Window *w) {
     int x0 = w->x + 1, y0 = w->y + TITLE_H, iw = w->w - 2, ih = w->h - TITLE_H - 1;
     int x = x0 + 14, y = y0 + 56;

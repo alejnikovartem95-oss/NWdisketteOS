@@ -8,8 +8,8 @@
 #define ICON_XMARGIN 20
 #define ICON_YMARGIN 18
 
-static const char *const ICON_LABELS[ICON_COUNT] = { "Floppy A:", "Terminal", "Notepad", "Paint", "Calc", "Mines", "HexView", "Devices", "Monitor", "Display", "Settings", "Help", "Welcome", "Browser" };
-static const int ICON_APP[ICON_COUNT] = { APP_FILES, APP_TERMINAL, APP_NOTEPAD, APP_PAINT, APP_CALC, APP_MINES, APP_HEXVIEW, APP_DEVICES, APP_MONITOR, APP_DISPLAY, APP_SETTINGS, APP_HELP, APP_WELCOME, APP_BROWSER };
+static const char *const ICON_LABELS[ICON_COUNT] = { "Floppy A:", "Terminal", "Notepad", "Paint", "Calc", "Mines", "HexView", "Devices", "Monitor", "Display", "Settings", "Help", "Welcome", "Browser", "NWFS" };
+static const int ICON_APP[ICON_COUNT] = { APP_FILES, APP_TERMINAL, APP_NOTEPAD, APP_PAINT, APP_CALC, APP_MINES, APP_HEXVIEW, APP_DEVICES, APP_MONITOR, APP_DISPLAY, APP_SETTINGS, APP_HELP, APP_WELCOME, APP_BROWSER, APP_NWFS };
 
 static void icon_rect(int i, int *x, int *y) {
     int col = i / 6;
@@ -169,6 +169,15 @@ void desktop_draw_icons(void) {
             fill_rect(px + 6, py + 14, 28, 18, 0x111827);
             draw_rect(px + 6, py + 14, 28, 18, 0x38BDF8);
             draw_text_t(px + 10, py + 18, "WWW", 0xD7E0EE, 1);
+        } else if (i == 14) { /* NWFS Explorer */
+            fill_rect(px + 4, py + 4, 15, 7, 0x2563EB);
+            fill_rect(px + 4, py + 9, 32, 27, 0x1D4ED8);
+            draw_rect(px + 4, py + 4, 15, 7, 0x93C5FD);
+            draw_rect(px + 4, py + 9, 32, 27, 0x93C5FD);
+            fill_rect(px + 9, py + 16, 22, 2, 0xBFDBFE);
+            fill_rect(px + 9, py + 22, 22, 2, 0xBFDBFE);
+            fill_rect(px + 9, py + 28, 14, 2, 0xBFDBFE);
+            fill_rect(px + 27, py + 14, 3, 11, 0x34D399);
         }
         draw_icon_label_crisp(tx, ty, ICON_LABELS[i]);
     }
