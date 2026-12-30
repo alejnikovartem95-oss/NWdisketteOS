@@ -10,7 +10,10 @@
 #define NWFS_GUI_DIRS 4
 #define NWFS_INPUT_MAX 24
 #define NWFS_ROW_H 22
-#define NWFS_LIST_Y_OFF 104
+#define NWFS_SLOT_Y_OFF 82
+#define NWFS_SLOT_H 26
+#define NWFS_HEADER_Y_OFF (NWFS_SLOT_Y_OFF + NWFS_SLOT_H + 4)
+#define NWFS_LIST_Y_OFF (NWFS_HEADER_Y_OFF + 20)
 #define NWFS_STATUS_H 70
 #define NWFS_TOOL_COUNT 8
 
@@ -37,6 +40,7 @@ static const char *const NWFS_TOOL_LABELS[NWFS_TOOL_COUNT] = {
 
 static uint8_t nwfs_cur_dir = NWFS_DIR_HOME;
 static nwfs_entry_t nwfs_files[NWFS_MAX_FILES];
+static nwfs_entry_t nwfs_slots[NWFS_MAX_FILES];
 static int nwfs_count = 0;
 static int nwfs_sel = -1;
 static int nwfs_scroll = 0;
@@ -111,11 +115,11 @@ static void nwfs_fmt_date(const nwfs_entry_t *e, char *out) {
 }
 
 static void nwfs_refresh_list(void) {
-    nwfs_entry_t all[NWFS_MAX_FILES];
+    nwfs_entry_t slots[NWFS_MAX_FILES];
     char keep_name[NWFS_NAME_LEN];
     int have_keep = 0;
     int old_sel = nwfs_sel;
-    int n, i;
+    int n = 0, i;
     uint32_t bytes = 0;
 
     if (nwfs_sel_valid()) {
@@ -123,15 +127,19 @@ static void nwfs_refresh_list(void) {
         have_keep = 1;
     }
     for (i = 0; i < NWFS_GUI_DIRS; i++) nwfs_dir_counts[i] = 0;
-    n = nwfs_list(all, NWFS_MAX_FILES);
-    if (n < 0) n = 0;
+    (void)nwfs_slot_table(slots, NWFS_MAX_FILES);
     nwfs_count = 0;
-    for (i = 0; i < n; i++) {
-        uint8_t dir = all[i].dir;
-        int di = nwfs_dir_index(dir);
-        if (di >= 0 && di < NWFS_GUI_DIRS && NWFS_DIR_IDS[di] == dir) nwfs_dir_counts[di]++;
-        bytes += all[i].size;
-        if (dir == nwfs_cur_dir) nwfs_files[nwfs_count++] = all[i];
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        nwfs_slots[i] = slots[i];
+        if (!slots[i].used) continue;
+        {
+            uint8_t dir = slots[i].dir;
+            int di = nwfs_dir_index(dir);
+            if (di >= 0 && di < NWFS_GUI_DIRS && NWFS_DIR_IDS[di] == dir) nwfs_dir_counts[di]++;
+            bytes += slots[i].size;
+            if (dir == nwfs_cur_dir) nwfs_files[nwfs_count++] = slots[i];
+        }
+        n++;
     }
     nwfs_used_slots = (uint32_t)n;
     nwfs_bytes_used = bytes;
@@ -563,6 +571,18 @@ static void nwfs_tool_rect(const Window *w, int i, int *bx, int *by, int *bw, in
     *by = y0 + 54;
 }
 
+static void nwfs_slot_rect(const Window *w, int i, int *bx, int *by, int *bw, int *bh) {
+    int x0 = w->x + 1, y0 = w->y + TITLE_H;
+    *bw = 22;
+    *bh = 18;
+    *bx = x0 + 14 + i * 24;
+    *by = y0 + NWFS_SLOT_Y_OFF + 4;
+}
+
+static int nwfs_entry_is_sys(const nwfs_entry_t *e) {
+    return e->dir == NWFS_DIR_SYS || e->dir == NWFS_DIR_ROOT || e->type == NWFS_T_SYS;
+}
+
 static int nwfs_list_y(const Window *w) {
     return w->y + TITLE_H + NWFS_LIST_Y_OFF;
 }
@@ -717,11 +737,44 @@ void draw_nwfs_explorer(const Window *w) {
         draw_bevel_button(bx, by, bw, bh, NWFS_TOOL_LABELS[i], 0);
     }
 
-    fill_rect(x0 + 10, y0 + 84, iw - 20, 18, 0x16233B);
-    draw_text_t(x0 + 38, y0 + 89, "Name", 0x7C8BA6, 1);
-    draw_text_t(col_size, y0 + 89, "Size", 0x7C8BA6, 1);
-    draw_text_t(col_type, y0 + 89, "Type", 0x7C8BA6, 1);
-    draw_text_t(col_date, y0 + 89, "Date", 0x7C8BA6, 1);
+    /* Disk slot map: [x] system, [p] user/program, [0] free. */
+    fill_rect(x0 + 10, y0 + NWFS_SLOT_Y_OFF, iw - 20, NWFS_SLOT_H, 0x0B1628);
+    draw_rect(x0 + 10, y0 + NWFS_SLOT_Y_OFF, iw - 20, NWFS_SLOT_H, 0x2E4468);
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        int bx, by, bw, bh;
+        uint32_t bc, tc;
+        char slot_ch[2];
+        nwfs_slot_rect(w, i, &bx, &by, &bw, &bh);
+        if (i < NWFS_MAX_FILES && nwfs_slots[i].used) {
+            int sys = nwfs_entry_is_sys(&nwfs_slots[i]);
+            bc = sys ? 0x1E3A5F : 0x1E4A35;
+            tc = sys ? 0x93C5FD : 0x5CE68A;
+            slot_ch[0] = sys ? 'x' : 'p';
+        } else {
+            bc = 0x131F32;
+            tc = 0x7C8BA6;
+            slot_ch[0] = '0';
+        }
+        slot_ch[1] = 0;
+        fill_rect(bx, by, bw, bh, bc);
+        draw_rect(bx, by, bw, bh, tc);
+        draw_text_t(bx + 7, by + 5, slot_ch, tc, 1);
+    }
+    draw_text_t(x0 + 404, y0 + NWFS_SLOT_Y_OFF + 9, "x sys", 0x93C5FD, 1);
+    draw_text_t(x0 + 452, y0 + NWFS_SLOT_Y_OFF + 9, "p user", 0x5CE68A, 1);
+    draw_text_t(x0 + 508, y0 + NWFS_SLOT_Y_OFF + 9, "0 free", 0x7C8BA6, 1);
+    buf[0] = 0;
+    k_append(buf, "slots ");
+    k_append_uint(buf, nwfs_used_slots);
+    k_append_ch(buf, '/');
+    k_append_uint(buf, NWFS_MAX_FILES);
+    draw_text_t(x0 + 564, y0 + NWFS_SLOT_Y_OFF + 9, buf, 0xC7D2E5, 1);
+
+    fill_rect(x0 + 10, y0 + NWFS_HEADER_Y_OFF, iw - 20, 18, 0x16233B);
+    draw_text_t(x0 + 38, y0 + NWFS_HEADER_Y_OFF + 5, "Name", 0x7C8BA6, 1);
+    draw_text_t(col_size, y0 + NWFS_HEADER_Y_OFF + 5, "Size", 0x7C8BA6, 1);
+    draw_text_t(col_type, y0 + NWFS_HEADER_Y_OFF + 5, "Type", 0x7C8BA6, 1);
+    draw_text_t(col_date, y0 + NWFS_HEADER_Y_OFF + 5, "Date", 0x7C8BA6, 1);
 
     if (vis < 1) vis = 1;
     nwfs_rows_visible = vis;
@@ -837,6 +890,40 @@ void handle_nwfs_click(Window *w, int mx, int my, int dbl) {
                 case 5: nwfs_start_delete(); break;
                 case 6: nwfs_check_fs(); break;
                 case 7: nwfs_refresh_list(); nwfs_set_msg("List refreshed."); break;
+            }
+            return;
+        }
+    }
+
+    for (i = 0; i < NWFS_MAX_FILES; i++) {
+        int bx, by, bw, bh;
+        nwfs_slot_rect(w, i, &bx, &by, &bw, &bh);
+        if (point_in_rect(mx, my, bx, by, bw, bh)) {
+            char out[96];
+            if (i < NWFS_MAX_FILES && nwfs_slots[i].used) {
+                nwfs_entry_t e = nwfs_slots[i];
+                if (e.dir != nwfs_cur_dir) {
+                    nwfs_cur_dir = e.dir;
+                    nwfs_sel = -1;
+                    nwfs_scroll = 0;
+                    nwfs_refresh_list();
+                }
+                nwfs_select_name(e.name);
+                out[0] = 0;
+                k_append(out, "Slot ");
+                k_append_uint(out, (uint32_t)i);
+                k_append(out, ": ");
+                k_append(out, e.name);
+                k_append(out, " (");
+                k_append_uint(out, (uint32_t)e.size);
+                k_append(out, " B)");
+                k_strcpy(g_nwfs_msg, out);
+            } else {
+                out[0] = 0;
+                k_append(out, "Slot ");
+                k_append_uint(out, (uint32_t)i);
+                k_append(out, " is free.");
+                k_strcpy(g_nwfs_msg, out);
             }
             return;
         }

@@ -203,6 +203,29 @@ int nwfs_list_dir(uint8_t dir, nwfs_entry_t *out, int max) {
     return n;
 }
 
+int nwfs_slot_table(nwfs_entry_t *out, int max) {
+    static uint8_t sec[512];
+    int i, raw_fallback = 0;
+    if (!out || max <= 0) return 0;
+    for (i = 0; i < max; i++) nwfs_memzero(&out[i], sizeof(out[i]));
+    if (!nwfs_read_dir(sec)) {
+        /* Keep read-only visibility of a non-empty raw slot table even if
+         * its header is missing/corrupt; writes still require a valid one. */
+        if (!block_read(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) return 0;
+        raw_fallback = 1;
+    }
+    for (i = 0; i < NWFS_MAX_FILES && i < max; i++) {
+        nwfs_disk_entry_t *e = nwfs_ent(sec, i);
+        if (raw_fallback) {
+            if (e->used == 1 && e->name[0] >= 0x20 && e->name[0] < 0x7F)
+                nwfs_entry_out(e, &out[i]);
+        } else if (e->used) {
+            nwfs_entry_out(e, &out[i]);
+        }
+    }
+    return 1;
+}
+
 int nwfs_stat_in(uint8_t dir, const char *name, nwfs_entry_t *out) {
     static uint8_t sec[512];
     int i;

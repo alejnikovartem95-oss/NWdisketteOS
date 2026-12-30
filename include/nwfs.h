@@ -48,6 +48,9 @@ int  nwfs_dir_count(uint8_t dir);
 
 int  nwfs_list(nwfs_entry_t *out, int max);
 int  nwfs_list_dir(uint8_t dir, nwfs_entry_t *out, int max);
+/* Read the raw 16-slot directory table, preserving physical slot indices.
+ * out[i].used is nonzero only when slot i is occupied (in any folder). */
+int  nwfs_slot_table(nwfs_entry_t *out, int max);
 int  nwfs_save(const char *name, const void *data, uint16_t size);
 int  nwfs_save_in(uint8_t dir, const char *name, const void *data, uint16_t size);
 int  nwfs_save_meta(const char *name, const void *data, uint16_t size, uint8_t type,
