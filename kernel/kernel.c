@@ -40,6 +40,8 @@ static void launch_gui_os(void) {
 /* Driver Recovery & Diagnostics graphical screen (POST failure [1])          */
 /* -------------------------------------------------------------------------- */
 
+extern int post_recovery_save_component(int family, int found);
+
 static int rec_contains(const char *s, const char *sub) {
     int i, j;
     if (!s || !sub) return 0;
@@ -263,10 +265,7 @@ int post_driver_recovery_screen(const char *component, const char *detail,
         }
         if (g_last_key == KEY_ENTER || g_last_key == KEY_1 || g_last_char == '1') {
             if (found >= 0) {
-                if (family == 1) {
-                    if (found == 2) outb(0xA1, (uint8_t)(inb(0xA1) | 0x10));
-                    else ps2_unmask_input_irqs();
-                }
+                (void)post_recovery_save_component(family, found);
                 rec_copy(chosen, chosen_cap, names[found]);
                 kbd_flush(); g_last_key = KEY_NONE; g_last_char = 0;
                 return 1;

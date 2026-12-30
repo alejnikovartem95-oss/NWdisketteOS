@@ -19,6 +19,48 @@ static int g_mouse_present = 0;
 static int g_mouse_wheel_mode = 0;
 static uint8_t g_mouse_packet[4];
 int g_mouse_cycle = 0;
+static int g_mouse_force_legacy = 0;
+static int g_mouse_drop_bytes = 0;
+
+static void mouse_clamp_pos(void) {
+    int maxx = (int)g_fb_w - 1;
+    int maxy = (int)g_fb_h - 1;
+    if (g_sw > 0 && g_sh > 0 && g_scale > 0) {
+        int lx = g_sw * g_scale - 1;
+        int ly = g_sh * g_scale - 1;
+        if (lx >= 0 && lx < maxx) maxx = lx;
+        if (ly >= 0 && ly < maxy) maxy = ly;
+    }
+    if (maxx < 0) maxx = 0;
+    if (maxy < 0) maxy = 0;
+    if (g_mouse_x < 0) g_mouse_x = 0;
+    if (g_mouse_y < 0) g_mouse_y = 0;
+    if (g_mouse_x > maxx) g_mouse_x = maxx;
+    if (g_mouse_y > maxy) g_mouse_y = maxy;
+}
+
+extern void mouse_drain_i8042(void);
+static int mouse_write_cmd_ack(uint8_t cmd);
+static void mouse_flush_output(void);
+
+void mouse_set_force_legacy(int on) {
+    uint8_t dummy;
+    g_mouse_force_legacy = on ? 1 : 0;
+    if (g_mouse_force_legacy) {
+        g_mouse_wheel_mode = 0;
+        g_mouse_cycle = 0;
+        g_mouse_drop_bytes = 0;
+        mouse_drain_i8042();
+        while (mouse_ring_pop(&dummy)) {}
+        /* Hardware switch: IntelliMouse 4-byte -> standard 3-byte. */
+        (void)mouse_write_cmd_ack(0xF6); /* Set Defaults */
+        (void)mouse_write_cmd_ack(0xF4); /* Enable Data Reporting */
+        mouse_flush_output();
+        while (mouse_ring_pop(&dummy)) {}
+        g_mouse_wheel_mode = 0;
+        g_mouse_cycle = 0;
+    }
+}
 
 int g_last_key = KEY_NONE;
 char g_last_char = 0;
@@ -194,10 +236,7 @@ void nwos_usb_mouse_report(const uint8_t *r, int len) {
     }
     g_mouse_x += dx;
     g_mouse_y += dy;
-    if (g_mouse_x < 0) g_mouse_x = 0;
-    if (g_mouse_y < 0) g_mouse_y = 0;
-    if (g_mouse_x >= g_fb_w) g_mouse_x = g_fb_w - 1;
-    if (g_mouse_y >= g_fb_h) g_mouse_y = g_fb_h - 1;
+    mouse_clamp_pos();
 }
 
 static const char keymap_normal[128] = {
@@ -275,8 +314,10 @@ static int mouse_write_cmd_ack(uint8_t cmd) {
 }
 
 static void mouse_flush_output(void) {
-    uint32_t guard = 256;
-    while ((inb(0x64) & 0x01) != 0 && guard--) {
+    uint32_t guard = 1024;
+    while (guard--) {
+        uint8_t st = inb(0x64);
+        if (st == 0xFF || (st & 0x01) == 0) break;
         (void)inb(0x60);
     }
 }
@@ -292,8 +333,15 @@ void mouse_init(void) {
     g_mouse_wheel = 0;
     g_mouse_wheel_mode = 0;
     g_mouse_cycle = 0;
+    g_mouse_drop_bytes = 0;
 
+    /* GUI entry: drop stale i8042 bytes and buffered mouse packets. */
+    mouse_drain_i8042();
     mouse_flush_output();
+    {
+        uint8_t dummy;
+        while (mouse_ring_pop(&dummy)) {}
+    }
 
     if (mouse_wait_write()) outb(0x64, 0xA8); /* enable aux port */
     if (mouse_wait_write()) outb(0x64, 0x20); /* read command byte */
@@ -307,7 +355,7 @@ void mouse_init(void) {
     /* Safe sequence: defaults -> IntelliMouse wheel probe -> 200Hz -> enable */
     (void)mouse_write_cmd_ack(0xF6); /* set defaults */
     g_mouse_wheel_mode = 0;
-    if (mouse_write_cmd_ack(0xF3)) { /* magic sample-rate sequence: 200,100,80 */
+    if (!g_mouse_force_legacy && mouse_write_cmd_ack(0xF3)) { /* magic sample-rate sequence: 200,100,80 */
         if (mouse_write_cmd_ack(200) && mouse_write_cmd_ack(0xF3) &&
             mouse_write_cmd_ack(100) && mouse_write_cmd_ack(0xF3) &&
             mouse_write_cmd_ack(80)) {
@@ -322,23 +370,36 @@ void mouse_init(void) {
     (void)mouse_write_cmd_ack(0xF4); /* enable reporting LAST */
 
     /* Final drain: drop stale ACK/data bytes before IRQ1/IRQ12 start using the buffer */
+    mouse_drain_i8042();
     mouse_flush_output();
+    {
+        uint8_t dummy;
+        while (mouse_ring_pop(&dummy)) {}
+    }
+    g_mouse_cycle = 0;
     g_mouse_present = 1;
 }
 
 static void mouse_handle_byte(uint8_t b) {
     int pkt_len = g_mouse_wheel_mode ? 4 : 3;
-    if (!g_mouse_present) { g_mouse_cycle = 0; return; }
-    /* First byte of a PS/2 (3-byte) or IntelliMouse (4-byte) packet always
-     * has bit 3 set and bits 6..7 clear. On any mismatch drop the partial
-     * packet and reset the byte counter to resynchronize on the next packet. */
+    if (!g_mouse_present) { g_mouse_cycle = 0; g_mouse_drop_bytes = 0; return; }
+    if (g_mouse_drop_bytes > 0) { g_mouse_drop_bytes--; return; }
+    /* First byte of a PS/2 (3-byte) or IntelliMouse (4-byte) packet must
+     * have bit 3 set and bits 6..7 clear. Invalid sync bytes are discarded;
+     * overflow packets are skipped completely to keep packet alignment. */
     if (g_mouse_cycle <= 0 || g_mouse_cycle >= pkt_len) {
         g_mouse_cycle = 0;
-        if ((b & 0xC8) != 0x08) return;
+        if ((b & 0x08) == 0) return;
+        if ((b & 0xC0) != 0) {
+            g_mouse_drop_bytes = pkt_len - 1;
+            return;
+        }
     }
     g_mouse_packet[g_mouse_cycle++] = b;
     if (g_mouse_cycle < pkt_len) return;
     g_mouse_cycle = 0;
+    /* Packet byte 0 button bits: bit0=LMB (0x01), bit1=RMB (0x02),
+     * bit2=MMB (0x04). Pass all three to the GUI unchanged. */
     g_mouse_buttons = g_mouse_packet[0] & 0x07;
     if (g_mouse_wheel_mode) {
         int w = g_mouse_packet[3] & 0x0F;
@@ -352,10 +413,26 @@ static void mouse_handle_byte(uint8_t b) {
         int dy = (int)g_mouse_packet[2] - ((g_mouse_packet[0] << 3) & 0x100);
         g_mouse_x += dx;
         g_mouse_y -= dy;
-        if (g_mouse_x < 0) g_mouse_x = 0;
-        if (g_mouse_y < 0) g_mouse_y = 0;
-        if (g_mouse_x >= (int)g_fb_w) g_mouse_x = (int)g_fb_w - 1;
-        if (g_mouse_y >= (int)g_fb_h) g_mouse_y = (int)g_fb_h - 1;
+        mouse_clamp_pos();
+    }
+}
+
+/* IRQ1/IRQ12 drain: consume every available i8042 byte without waits.
+ * AUX bytes are assembled into mouse packets and applied to g_mouse_x/y and
+ * g_mouse_buttons directly in interrupt context; keyboard bytes still go to
+ * the keyboard ring used by input_poll(). */
+void ps2_input_irq_drain(void) {
+    int guard = 64;
+    while (guard-- > 0) {
+        uint8_t st = inb(0x64);
+        uint8_t data;
+        if (st == 0xFF || (st & 0x01) == 0) break;
+        data = inb(0x60);
+        if (st & 0x20) {
+            if (!g_usb_mouse_active) mouse_handle_byte(data);
+        } else {
+            kbd_ring_push(data);
+        }
     }
 }
 

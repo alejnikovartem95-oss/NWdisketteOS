@@ -1486,9 +1486,14 @@ void login_draw_and_handle(void) {
     int card_w = 420, card_h = 280;
     int card_x = (sw - card_w) / 2;
     int card_y = (sh - card_h) / 2 + 40;
-    int mx = g_mouse_x / (g_scale > 0 ? g_scale : 1);
-    int my = g_mouse_y / (g_scale > 0 ? g_scale : 1);
+    int wm_scale = g_scale > 0 ? g_scale : 1;
+    int mx = g_mouse_x / wm_scale;
+    int my = g_mouse_y / wm_scale;
     int left_press = wm_left_press_edge();
+    if (mx < 0) mx = 0;
+    if (my < 0) my = 0;
+    if (mx >= sw) mx = sw - 1;
+    if (my >= sh) my = sh - 1;
     static uint32_t last_enter_ms = 0;
 
     if (!snow_inited) snow_init();
@@ -1582,6 +1587,9 @@ void login_draw_and_handle(void) {
     g_start_open = 0; g_ctx_open = 0; g_drag = 0; g_focus = -1;
     g_hover_close = g_hover_min = g_hover_max = -1;
     g_tray_hover = -1;
+    /* Keep edge detection in sync even after a release with no active press,
+     * otherwise a stale pressed mask blocks the next LMB/RMB click. */
+    g_prev_mouse_buttons = g_mouse_buttons;
 }
 
 void desktop_draw_taskbar(void) {

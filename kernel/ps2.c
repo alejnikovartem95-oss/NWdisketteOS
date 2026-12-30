@@ -23,6 +23,15 @@ extern void mouse_init(void);
 #define PS2_STAT_AUX  0x20
 
 static int g_ps2_mouse_inited = 0;
+static int g_ps2_recovery_polling = 0;
+
+void ps2_set_recovery_mode(int mode)
+{
+    g_ps2_recovery_polling = (mode == 3) ? 1 : 0;
+    if (g_ps2_recovery_polling) {
+        outb(0xA1, (uint8_t)(inb(0xA1) | 0x10));
+    }
+}
 
 /* -------------------------------------------------------------------------- */
 /* Bounded i8042 helpers                                                      */
@@ -183,9 +192,13 @@ void ps2_system_reset(void)
 
 void ps2_unmask_input_irqs(void)
 {
-    /* Unmask IRQ1 (keyboard) + cascade IRQ2 on master, IRQ12 (mouse) on slave. */
+    /* Unmask IRQ1 (keyboard) + cascade IRQ2 on master, IRQ12 (mouse) on slave.
+     * A saved polling-mode recovery profile keeps IRQ12 masked. */
     outb(0x21, (uint8_t)(inb(0x21) & ~0x06u));
-    outb(0xA1, (uint8_t)(inb(0xA1) & ~0x10u));
+    if (g_ps2_recovery_polling)
+        outb(0xA1, (uint8_t)(inb(0xA1) | 0x10u));
+    else
+        outb(0xA1, (uint8_t)(inb(0xA1) & ~0x10u));
 }
 
 void ps2_kbd_poll(void)

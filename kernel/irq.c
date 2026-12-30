@@ -161,6 +161,8 @@ void isr_exception_handler(isr_frame_t *f) {
     bsod_exception(f->vec, f->err, &r);
 }
 
+extern void ps2_input_irq_drain(void);
+
 /* Called from the assembly stubs with interrupts disabled. */
 uint32_t irq_dispatch(uint32_t irq, uint32_t current_esp) {
     if (irq == 0) {
@@ -168,18 +170,10 @@ uint32_t irq_dispatch(uint32_t irq, uint32_t current_esp) {
         outb(0x20, 0x20);
         return task_schedule(current_esp);
     } else if (irq == 1 || irq == 12) {
-        /* Bounded drain shared by IRQ1/IRQ12. Always consume OBF and demux by
-         * AUX bit 0x20: mouse bytes never enter the keyboard scancode path.
-         * The 16-byte guard prevents a stuck/flooding i8042 from hanging IRQ. */
-        int guard = 16;
-        while (guard-- > 0) {
-            uint8_t st = inb(0x64);
-            uint8_t data;
-            if (st == 0xFF || !(st & 0x01)) break;
-            data = inb(0x60);
-            if (st & 0x20) mouse_ring_push(data);
-            else kbd_ring_push(data);
-        }
+        /* Drain all available i8042 bytes without delays; AUX/mouse packets
+         * are parsed directly in input.c so cursor and buttons update at IRQ
+         * rate instead of waiting for the next input_poll(). */
+        ps2_input_irq_drain();
         if (irq == 12) outb(0xA0, 0x20);
         outb(0x20, 0x20);
     } else if (irq == 2) {

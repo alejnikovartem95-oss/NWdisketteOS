@@ -1588,6 +1588,17 @@ extern void mouse_ring_push(uint8_t b);
  * The mouse_hw_init function has been moved to the isolated PS/2 module. */
 extern void ps2_unmask_input_irqs(void);
 
+/* Drop all stale bytes from the i8042 output buffer (port 0x60).
+ * Called on GUI entry before mouse/keyboard IRQ processing starts. */
+void mouse_drain_i8042(void) {
+    uint32_t guard = 512;
+    while (guard--) {
+        uint8_t st = d_inb(0x64);
+        if (st == 0xFF || (st & 0x01) == 0) break;
+        (void)d_inb(0x60);
+    }
+}
+
 /* Safe non-blocking polling for PS/2 bytes (GUI loop fallback).
  * Handles both mouse (status bit5=1) and keyboard bytes, max 32 bytes/call
  * with a bounded drain to prevent i8042 output-buffer overflow.
@@ -1595,6 +1606,10 @@ extern void ps2_unmask_input_irqs(void);
  * parses them with the existing keyboard/mouse parser. */
 void mouse_poll(void) {
     int n = 32;
+
+    /* When IRQ12 is unmasked (GUI/Welcome), i8042 is owned by the IRQ12 ring.
+     * Polling here as well would conflict with interrupt-driven byte order. */
+    if ((d_inb(0xA1) & 0x10) == 0) return;
 
     while (n-- > 0) {
         uint32_t flags;

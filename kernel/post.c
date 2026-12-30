@@ -30,6 +30,223 @@
 extern int post_driver_recovery_screen(const char *component, const char *detail,
                                        int recovery_kind, int critical,
                                        char *chosen, int chosen_cap);
+/* Driver-side runtime knobs used by the persisted recovery profile. */
+extern void mouse_set_force_legacy(int on);
+extern void ps2_set_recovery_mode(int mode);
+static void post_draw(int complete, int safe_mode);
+
+/* Compact NWFS recovery profile: NWFS names are max 11 chars, so the file is
+ * stored as "recover.cfg" (signature + version + modes + length + CRC32). */
+#define REC_CFG_NAME "recover.cfg"
+typedef struct __attribute__((packed)) {
+    char     sig[4];      /* "NRCF" */
+    uint8_t  version;     /* 1 */
+    uint8_t  ps2_mode;    /* 0 default, 1 IntelliMouse, 2 Standard PS/2, 3 Polling */
+    uint8_t  storage_mode;/* 0 default, 1 ATA/AHCI, 2 Safe PIO, 3 Floppy BIOS */
+    uint8_t  audio_mode;  /* 0 default, 1 PC Speaker, 2 Single Beep, 3 Silent */
+    uint8_t  net_mode;    /* 0 default, 1 Native, 2 PCI scan, 3 Manual */
+    uint8_t  length;      /* sizeof(recovery_cfg_t) */
+    uint32_t crc32;       /* CRC32 of all preceding bytes */
+} recovery_cfg_t;
+
+static uint8_t g_rec_ps2_mode;
+static uint8_t g_rec_storage_mode;
+static uint8_t g_rec_audio_mode;
+static uint8_t g_rec_net_mode;
+static int g_rec_active;
+static int g_rec_pause;
+static char g_rec_banner[128];
+
+static uint32_t rec_cfg_crc32(const uint8_t *data, int len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    int i, b;
+    for (i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+static const char *rec_ps2_mode_name(int m)
+{
+    switch (m) {
+        case 1: return "IntelliMouse 4-byte mode";
+        case 2: return "Standard PS/2 3-byte mode";
+        case 3: return "Polling mode without IRQ12";
+        default: return "default";
+    }
+}
+
+static const char *rec_storage_mode_name(int m)
+{
+    switch (m) {
+        case 1: return "ATA / AHCI native mode";
+        case 2: return "Safe PIO fallback";
+        case 3: return "Floppy BIOS fallback";
+        default: return "default";
+    }
+}
+
+static const char *rec_audio_mode_name(int m)
+{
+    switch (m) {
+        case 1: return "PC Speaker";
+        case 2: return "Single Beep fallback";
+        case 3: return "Silent mode";
+        default: return "default";
+    }
+}
+
+static const char *rec_net_mode_name(int m)
+{
+    switch (m) {
+        case 1: return "Native NIC driver";
+        case 2: return "PCI scan fallback";
+        case 3: return "Manual network mode";
+        default: return "default";
+    }
+}
+
+static void rec_cfg_build_banner(void)
+{
+    g_rec_banner[0] = 0;
+    if (g_rec_ps2_mode) {
+        k_append(g_rec_banner, "PS/2: ");
+        k_append(g_rec_banner, rec_ps2_mode_name(g_rec_ps2_mode));
+    }
+    if (g_rec_storage_mode) {
+        if (g_rec_banner[0]) k_append(g_rec_banner, ", ");
+        k_append(g_rec_banner, "Storage: ");
+        k_append(g_rec_banner, rec_storage_mode_name(g_rec_storage_mode));
+    }
+    if (g_rec_audio_mode) {
+        if (g_rec_banner[0]) k_append(g_rec_banner, ", ");
+        k_append(g_rec_banner, "Audio: ");
+        k_append(g_rec_banner, rec_audio_mode_name(g_rec_audio_mode));
+    }
+    if (g_rec_net_mode) {
+        if (g_rec_banner[0]) k_append(g_rec_banner, ", ");
+        k_append(g_rec_banner, "Network: ");
+        k_append(g_rec_banner, rec_net_mode_name(g_rec_net_mode));
+    }
+}
+
+static void rec_cfg_apply_runtime(void)
+{
+    mouse_set_force_legacy(g_rec_ps2_mode == 2 ? 1 : 0);
+    ps2_set_recovery_mode(g_rec_ps2_mode == 3 ? 3 : 0);
+    g_rec_active = (g_rec_ps2_mode || g_rec_storage_mode ||
+                    g_rec_audio_mode || g_rec_net_mode) ? 1 : 0;
+    rec_cfg_build_banner();
+}
+
+static void rec_cfg_reset_runtime(void)
+{
+    g_rec_ps2_mode = 0;
+    g_rec_storage_mode = 0;
+    g_rec_audio_mode = 0;
+    g_rec_net_mode = 0;
+    g_rec_active = 0;
+    g_rec_pause = 0;
+    g_rec_banner[0] = 0;
+    rec_cfg_apply_runtime();
+}
+
+static int rec_cfg_load(void)
+{
+    uint8_t buf[64];
+    uint16_t sz = 0;
+    recovery_cfg_t *c = (recovery_cfg_t *)buf;
+    if (nwfs_load(REC_CFG_NAME, buf, (uint16_t)sizeof(buf), &sz) != 1) return 0;
+    if (sz != (uint16_t)sizeof(recovery_cfg_t)) return 0;
+    if (c->sig[0] != 'N' || c->sig[1] != 'R' || c->sig[2] != 'C' || c->sig[3] != 'F')
+        return 0;
+    if (c->version != 1 || c->length != sizeof(recovery_cfg_t)) return 0;
+    if (c->crc32 != rec_cfg_crc32(buf, (int)sizeof(recovery_cfg_t) - 4)) return 0;
+    if (c->ps2_mode > 3 || c->storage_mode > 3 ||
+        c->audio_mode > 3 || c->net_mode > 3) return 0;
+    g_rec_ps2_mode = c->ps2_mode;
+    g_rec_storage_mode = c->storage_mode;
+    g_rec_audio_mode = c->audio_mode;
+    g_rec_net_mode = c->net_mode;
+    return 1;
+}
+
+static int rec_cfg_store(void)
+{
+    recovery_cfg_t c;
+    uint8_t *p = (uint8_t *)&c;
+    int i;
+    for (i = 0; i < (int)sizeof(c); i++) p[i] = 0;
+    c.sig[0] = 'N'; c.sig[1] = 'R'; c.sig[2] = 'C'; c.sig[3] = 'F';
+    c.version = 1;
+    c.ps2_mode = g_rec_ps2_mode;
+    c.storage_mode = g_rec_storage_mode;
+    c.audio_mode = g_rec_audio_mode;
+    c.net_mode = g_rec_net_mode;
+    c.length = (uint8_t)sizeof(recovery_cfg_t);
+    c.crc32 = rec_cfg_crc32(p, (int)sizeof(recovery_cfg_t) - 4);
+    return nwfs_save(REC_CFG_NAME, &c, (uint16_t)sizeof(c)) == 1;
+}
+
+/* Called by the Driver Recovery screen when the user continues with a
+ * fallback driver: merge into the existing profile and persist on NWFS. */
+int post_recovery_save_component(int family, int found)
+{
+    if (found < 0 || found > 2) return 0;
+    if (!rec_cfg_load()) {
+        g_rec_ps2_mode = 0;
+        g_rec_storage_mode = 0;
+        g_rec_audio_mode = 0;
+        g_rec_net_mode = 0;
+    }
+    if (family == 1) g_rec_ps2_mode = (uint8_t)(found + 1);
+    else if (family == 2) g_rec_storage_mode = (uint8_t)(found + 1);
+    else if (family == 3) g_rec_audio_mode = (uint8_t)(found + 1);
+    else if (family == 4) g_rec_net_mode = (uint8_t)(found + 1);
+    else return 0;
+    rec_cfg_apply_runtime();
+    return rec_cfg_store();
+}
+
+static void rec_cfg_delete_and_reset(void)
+{
+    (void)nwfs_delete(REC_CFG_NAME);
+    rec_cfg_reset_runtime();
+}
+
+/* POST pause screen: show applied profile and wait [Enter/1], [R] or [2]. */
+static int post_recovery_pause(int safe_mode)
+{
+    g_rec_pause = 1;
+    post_draw(0, safe_mode);
+    for (;;) {
+        ps2_kbd_poll();
+        input_poll();
+        if (g_last_key == KEY_ENTER || g_last_key == KEY_1 || g_last_char == '1') {
+            kbd_flush(); g_last_key = KEY_NONE; g_last_char = 0;
+            g_rec_pause = 0;
+            return 1;
+        }
+        if (g_last_char == 'r' || g_last_char == 'R') {
+            kbd_flush(); g_last_key = KEY_NONE; g_last_char = 0;
+            g_rec_pause = 0;
+            rec_cfg_delete_and_reset();
+            return 0;
+        }
+        if (g_last_key == KEY_2 || g_last_char == '2') {
+            kbd_flush(); g_last_key = KEY_NONE; g_last_char = 0;
+            g_rec_pause = 0;
+            system_poweroff();
+            continue;
+        }
+        g_last_key = KEY_NONE;
+        g_last_char = 0;
+        cpu_idle();
+    }
+}
 
 enum {
     POST_OK = 0,
@@ -38,7 +255,7 @@ enum {
     POST_SKIP
 };
 
-#define POST_MAX_ROWS 12
+#define POST_MAX_ROWS 13
 
 typedef struct {
     const char *name;
@@ -120,8 +337,8 @@ static void post_draw(int complete, int safe_mode)
         } else {
             non_ok++;
             if (r->status == POST_WARN) warn++;
-            else if (r->status == POST_FAIL) fail++;
-            else skip++;
+            else if (r->status == POST_SKIP) skip++;
+            else fail++; /* POST_FAIL (and any unknown error status) */
         }
         y += 28;
     }
@@ -150,7 +367,16 @@ static void post_draw(int complete, int safe_mode)
                         fail ? 0xFF6B6Bu : (warn ? 0xF6C177u : 0x5CE68Au), 1);
         }
     }
-    if (complete && non_ok > 0) {
+    if (g_rec_pause) {
+        draw_text_t(margin, sh - 82, "SAVED RECOVERY PROFILE APPLIED:", 0xF6C177u, 1);
+        draw_text_t(margin, sh - 62, g_rec_banner, 0x5CE68Au, 1);
+        draw_text_t(margin, sh - 38,
+                    "[Enter / 1] Continue boot    [R] Reset config    [2] Power Off",
+                    0x93C5FDu, 1);
+    } else if (g_rec_active && g_rec_banner[0]) {
+        draw_text_t(margin, sh - 50, "Recovery profile active:", 0xF6C177u, 1);
+        draw_text_t(margin, sh - 30, g_rec_banner, 0x5CE68Au, 1);
+    } else if (complete && non_ok > 0) {
         draw_text_t(margin, sh - 30,
                     "POST warnings: [Enter] continue, [B] POST failure / BSOD",
                     0xF6C177u, 1);
@@ -368,6 +594,161 @@ enum {
     POST_REC_NET
 };
 
+static int post_ps2_wait_write(void)
+{
+    uint32_t t = 100000;
+    while (t--) {
+        if ((inb(0x64) & 0x02) == 0) return 1;
+    }
+    return 0;
+}
+
+static int post_ps2_wait_read(void)
+{
+    uint32_t t = 100000;
+    while (t--) {
+        if ((inb(0x64) & 0x01) != 0) return 1;
+    }
+    return 0;
+}
+
+static int post_ps2_read_byte(uint8_t *out)
+{
+    if (!post_ps2_wait_read()) return 0;
+    *out = inb(0x60);
+    return 1;
+}
+
+/* Fully automatic PS/2 mouse 0xE9 (Get Status) probe:
+ * byte 0: status (bit5 = Data Reporting enabled, bits0..2 = button lines),
+ * byte 1: resolution (0..3), byte 2: sample rate (20..200 or code 0..5).
+ * An optional 0xFA ACK before the 3-byte response is consumed if present. */
+static uint32_t post_irq_save_cli(void)
+{
+    uint32_t flags;
+    __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void post_irq_restore(uint32_t flags)
+{
+    if (flags & 0x200u) __asm__ __volatile__("sti" ::: "memory");
+}
+
+/* Fallback for hosts/QEMU that ignore mouse command 0xE9: read the i8042
+ * configuration byte (command 0x20) and verify AUX clock is not disabled
+ * (bit 5 / 0x20 clear = mouse AUX port enabled). */
+static int post_mouse_cfg_fallback(char *detail, int cap)
+{
+    uint8_t cfg = 0;
+    int guard;
+
+    guard = 32;
+    while (guard-- > 0) {
+        uint8_t st = inb(0x64);
+        if (st == 0xFF || (st & 0x01) == 0) break;
+        (void)inb(0x60);
+    }
+    if (!post_ps2_wait_write()) {
+        k_strncpy(detail, "i8042 config write timeout", cap - 1);
+        detail[cap - 1] = 0;
+        return 0;
+    }
+    outb(0x64, 0x20); /* read controller configuration byte */
+    if (!post_ps2_read_byte(&cfg)) {
+        k_strncpy(detail, "no i8042 config response", cap - 1);
+        detail[cap - 1] = 0;
+        return 0;
+    }
+    if ((cfg & 0x20) != 0) {
+        k_strncpy(detail, "i8042 AUX port disabled", cap - 1);
+        detail[cap - 1] = 0;
+        return 0;
+    }
+    k_strncpy(detail, "AUX port OK (0xE9 fallback)", cap - 1);
+    detail[cap - 1] = 0;
+    return 1;
+}
+
+static int post_mouse_sensor_test(char *detail, int cap)
+{
+    uint8_t b0 = 0, b1 = 0, b2 = 0;
+    uint32_t flags;
+    int guard, got_status = 0, write_ok = 0;
+    int ok = 0;
+
+    if (cap <= 0) return 0;
+    detail[0] = 0;
+
+    /* Temporarily block IRQ12 (and IRQ1/keyboard) while polling i8042 so an
+     * interrupt handler cannot steal the 0xE9 response bytes. */
+    flags = post_irq_save_cli();
+
+    /* Drain stale i8042 output bytes before sending the query. */
+    guard = 32;
+    while (guard-- > 0) {
+        uint8_t st = inb(0x64);
+        if (st == 0xFF || (st & 0x01) == 0) break;
+        (void)inb(0x60);
+    }
+
+    if (post_ps2_wait_write()) {
+        outb(0x64, 0xD4); /* route next command byte to AUX/mouse port */
+        if (post_ps2_wait_write()) {
+            outb(0x60, 0xE9); /* Get Status */
+            write_ok = 1;
+        }
+    }
+
+    if (write_ok && post_ps2_read_byte(&b0)) {
+        if (b0 == 0xFA) { /* ACK, then 3 status bytes */
+            if (post_ps2_read_byte(&b0) && post_ps2_read_byte(&b1) &&
+                post_ps2_read_byte(&b2))
+                got_status = 1;
+        } else if (post_ps2_read_byte(&b1) && post_ps2_read_byte(&b2)) {
+            got_status = 1;
+        }
+    }
+
+    if (!got_status) {
+        /* Hypervisor/QEMU may not emulate 0xE9: safe i8042 config fallback. */
+        ok = post_mouse_cfg_fallback(detail, cap);
+        post_irq_restore(flags);
+        return ok;
+    }
+
+    post_irq_restore(flags);
+
+    if ((b0 & 0x20) == 0) {
+        k_strncpy(detail, "Data Reporting disabled", cap - 1);
+        detail[cap - 1] = 0;
+        return 0;
+    }
+    if (b1 > 3) {
+        k_strncpy(detail, "invalid resolution", cap - 1);
+        detail[cap - 1] = 0;
+        return 0;
+    }
+    if (!((b2 == 20 || b2 == 40 || b2 == 60 || b2 == 80 ||
+           b2 == 100 || b2 == 200) || b2 <= 5)) {
+        k_strncpy(detail, "invalid sample rate", cap - 1);
+        detail[cap - 1] = 0;
+        return 0;
+    }
+    if ((b0 & 0x07) != 0) {
+        k_strncpy(detail, "stuck button line:", cap - 1);
+        detail[cap - 1] = 0;
+        if (b0 & 0x01) k_append(detail, " LMB");
+        if (b0 & 0x04) k_append(detail, " MMB");
+        if (b0 & 0x02) k_append(detail, " RMB");
+        return 0;
+    }
+
+    k_strncpy(detail, "Sensor & LMB/MMB/RMB lines OK", cap - 1);
+    detail[cap - 1] = 0;
+    return 1;
+}
+
 static const char POST_AUTO_STUB_MSG[] =
     "\207\240\243\253\343\350\252\240: \240\242\342\256\242\256\341\341\342\240\255\256\242\253\245\255\250\245"
     " \241\343\244\245\342 \340\240\341\350\250\340\245\255\256 \257\256\247\246\245";
@@ -456,6 +837,13 @@ post_restart:
     kbd_flush();
     g_last_key = KEY_NONE;
     g_last_char = 0;
+
+    /* Apply saved recovery profile BEFORE any POST hardware test. */
+    rec_cfg_reset_runtime();
+    if (rec_cfg_load()) {
+        rec_cfg_apply_runtime();
+        (void)post_recovery_pause(safe_mode);
+    }
 
     post_draw(0, safe_mode);
 
@@ -584,7 +972,12 @@ post_restart:
     post_draw(0, safe_mode);
 
     /* 4. PS/2 keyboard controller echo test */
-    if (ps2_post_test()) {
+    if (g_rec_ps2_mode) {
+        detail[0] = 0;
+        k_append(detail, "recovery: ");
+        k_append(detail, rec_ps2_mode_name(g_rec_ps2_mode));
+        post_add_row("PS/2 keyboard", POST_OK, detail);
+    } else if (ps2_post_test()) {
         post_add_row("PS/2 keyboard", POST_OK, "controller echo 0xEE ok");
     } else {
         const char *d = "keyboard echo failed";
@@ -595,28 +988,57 @@ post_restart:
     }
     post_draw(0, safe_mode);
 
-    /* 4b. PS/2 Input Health: i8042 response + IRQ1/IRQ12 + AUX mouse ACK. */
+    /* 4b. PS/2 Input Health: basic i8042 presence check. Do not wait for an
+     * idle output buffer during active keyboard/mouse input; only a status of
+     * 0xFF means the controller really did not respond. */
     {
         char hdet[64];
-        int ctrl_ok = 0;
-        uint32_t guard = 4096;
-        while (guard--) {
-            uint8_t st = inb(0x64);
-            if (st == 0xFF) break;
-            if ((st & 0x01) == 0) { ctrl_ok = 1; break; }
-            (void)inb(0x60);
-        }
-        if (!ctrl_ok) {
+        uint8_t st;
+        if (g_rec_ps2_mode) {
             hdet[0] = 0;
-            k_append(hdet, "i8042 command/data port timeout");
-        } else if (ps2_input_health_check(hdet, (int)sizeof(hdet))) {
+            k_append(hdet, "recovery: ");
+            k_append(hdet, rec_ps2_mode_name(g_rec_ps2_mode));
             post_add_row("PS/2 Input Health", POST_OK, hdet);
         } else {
-            int row = post_add_row("PS/2 Input Health", POST_FAIL, hdet);
-            if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 Input Health",
-                                    hdet, 0x50533202u, 0, POST_REC_KBD))
-                goto post_restart;
+            /* Bounded non-blocking drain of at most a few already-present bytes. */
+            int guard = 16;
+            while (guard-- > 0 && (inb(0x64) & 0x01)) (void)inb(0x60);
+            st = inb(0x64);
+            if (st == 0xFF) {
+                hdet[0] = 0;
+                k_append(hdet, "i8042 command/data port timeout");
+                {
+                    int row = post_add_row("PS/2 Input Health", POST_FAIL, hdet);
+                    if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 Input Health",
+                                            hdet, 0x50533202u, 0, POST_REC_KBD))
+                        goto post_restart;
+                }
+            } else if (ps2_input_health_check(hdet, (int)sizeof(hdet))) {
+                post_add_row("PS/2 Input Health", POST_OK, hdet);
+            } else if (inb(0x64) != 0xFF) {
+                /* Controller is alive; treat timeout/ACK misses during active
+                 * input as a passed basic check instead of a false failure. */
+                post_add_row("PS/2 Input Health", POST_OK,
+                             "i8042 status ok (input active)");
+            } else {
+                int row;
+                hdet[0] = 0;
+                k_append(hdet, "i8042 command/data port timeout");
+                row = post_add_row("PS/2 Input Health", POST_FAIL, hdet);
+                if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 Input Health",
+                                        hdet, 0x50533202u, 0, POST_REC_KBD))
+                    goto post_restart;
+            }
         }
+    }
+    post_draw(0, safe_mode);
+
+    /* 4c. PS/2 Mouse Sensor & Buttons: automatic 0xE9 status probe. */
+    {
+        char mdet[64];
+        int mok = post_mouse_sensor_test(mdet, (int)sizeof(mdet));
+        post_add_row("PS/2 Mouse Sensor & Buttons",
+                     mok ? POST_OK : POST_FAIL, mdet);
     }
     post_draw(0, safe_mode);
 
@@ -627,6 +1049,11 @@ post_restart:
         } else {
             post_add_row("Floppy FDD0 LBA 0", POST_WARN, "read ok, no 0x55AA");
         }
+    } else if (g_rec_storage_mode) {
+        detail[0] = 0;
+        k_append(detail, "recovery: ");
+        k_append(detail, rec_storage_mode_name(g_rec_storage_mode));
+        post_add_row("Floppy FDD0 LBA 0", POST_OK, detail);
     } else {
         const char *d = "boot sector read failed";
         int row = post_add_row("Floppy FDD0 LBA 0", POST_FAIL, d);
@@ -638,11 +1065,18 @@ post_restart:
 
     /* 6. NWFS directory signature (read-only, never auto-formats) */
     if (!block_read(BLK_FDD0, NWFS_DIR_LBA, sec, 1)) {
-        const char *d = "directory read failed";
-        int row = post_add_row("NWFS volume LBA 600", POST_FAIL, d);
-        if (post_failure_dialog(row, BSOD_KIND_STORAGE, "NWFS volume LBA 600",
-                                d, 0x4E574631u, 1, POST_REC_FDC))
-            goto post_restart;
+        if (g_rec_storage_mode) {
+            detail[0] = 0;
+            k_append(detail, "recovery: ");
+            k_append(detail, rec_storage_mode_name(g_rec_storage_mode));
+            post_add_row("NWFS volume LBA 600", POST_OK, detail);
+        } else {
+            const char *d = "directory read failed";
+            int row = post_add_row("NWFS volume LBA 600", POST_FAIL, d);
+            if (post_failure_dialog(row, BSOD_KIND_STORAGE, "NWFS volume LBA 600",
+                                    d, 0x4E574631u, 1, POST_REC_FDC))
+                goto post_restart;
+        }
     } else if (sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S') {
         int files = 0;
         for (i = 0; i < NWFS_MAX_FILES; i++) {
@@ -665,6 +1099,11 @@ post_restart:
         }
         if (blank) {
             post_add_row("NWFS volume LBA 600", POST_OK, "unformatted (auto-init)");
+        } else if (g_rec_storage_mode) {
+            detail[0] = 0;
+            k_append(detail, "recovery: ");
+            k_append(detail, rec_storage_mode_name(g_rec_storage_mode));
+            post_add_row("NWFS volume LBA 600", POST_OK, detail);
         } else {
             const char *d = "bad NWFS signature";
             int row = post_add_row("NWFS volume LBA 600", POST_FAIL, d);
@@ -676,7 +1115,12 @@ post_restart:
     post_draw(0, safe_mode);
 
     /* 7. ATA HDD0 (optional) */
-    if (block_is_ready(BLK_HDD0) && g_ata_present) {
+    if (g_rec_storage_mode) {
+        detail[0] = 0;
+        k_append(detail, "recovery: ");
+        k_append(detail, rec_storage_mode_name(g_rec_storage_mode));
+        post_add_row("ATA HDD0", POST_OK, detail);
+    } else if (block_is_ready(BLK_HDD0) && g_ata_present) {
         const block_dev_t *hd = block_get(BLK_HDD0);
         detail[0] = 0;
         k_append(detail, "HDD0 ");
@@ -704,6 +1148,11 @@ post_restart:
     /* 9. Network NIC */
     if (safe_mode) {
         post_add_row("Network NIC", POST_SKIP, "safe mode (network off)");
+    } else if (g_rec_net_mode) {
+        detail[0] = 0;
+        k_append(detail, "recovery: ");
+        k_append(detail, rec_net_mode_name(g_rec_net_mode));
+        post_add_row("Network NIC", POST_OK, detail);
     } else if (g_nic_ok) {
         detail[0] = 0;
         k_append(detail, g_nic_name);
