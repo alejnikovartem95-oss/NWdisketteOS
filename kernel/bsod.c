@@ -271,6 +271,122 @@ static void bsod_draw(int kind, const char *title, const char *detail,
     swap_buffers();
 }
 
+static const char BSOD_POST_OPT1[] =
+    "[1] \200\242\342\256\242\256\341\341\342\240\255\256\242\253\245\255\250\245"
+    " (reinit / fallback driver)";
+static const char BSOD_POST_OPT2[] =
+    "[2] \217\340\256\244\256\253\246\250\342\354 \241\245\247 \252\256\254\257\256\255\245\255\342\240"
+    " (non-critical only)";
+static const char BSOD_POST_CRIT_MSG[] =
+    "\215\245\244\256\341\342\343\257\255\256: \252\340\250\342\250\347\245\341\252\250\251 \252\256\254\257\256\255\245\255\342";
+
+static void bsod_post_draw(const bsod_post_info_t *info, const char *notice,
+                           uint32_t notice_color)
+{
+    int sw = g_sw > 0 ? g_sw : 800;
+    int sh = g_sh > 0 ? g_sh : 600;
+    int margin = sw >= 900 ? 64 : 32;
+    int y;
+    const char *title = "POST COMPONENT FAILURE";
+    const char *component = "unknown component";
+    const char *detail = "component check failed";
+    char line[160];
+
+    if (info) {
+        if (info->title && info->title[0]) title = info->title;
+        if (info->component && info->component[0]) component = info->component;
+        if (info->detail && info->detail[0]) detail = info->detail;
+    }
+
+    fill_screen(0x082A75u);
+    fill_rect(0, 0, sw, 8, 0xFF6B6Bu);
+    fill_rect(0, 8, sw, 52, 0x051A4Du);
+    draw_text_t(margin, 26, "NWdisketteOS v1.0  -  POST Failure / Blue Screen", 0xDCE9FFu, 1);
+    {
+        const char *tag = "POST";
+        int tx = sw - margin - k_strlen(tag) * 8;
+        if (tx < margin) tx = margin;
+        draw_text_t(tx, 26, tag, 0xFF9B9Bu, 1);
+    }
+    draw_text_t(margin, 82, ":(", 0xFFFFFFu, 4);
+    draw_text_t(margin + 96, 84, title, 0xFFFFFFu, 2);
+    draw_text_t(margin + 96, 114,
+                "A component failed the Power-On Self-Test.",
+                0xC7D7FFu, 1);
+    fill_rect(margin, 142, sw - margin * 2, 1, 0x6EA8FFu);
+
+    y = 160;
+    line[0] = 0;
+    k_append(line, "Component: ");
+    k_append(line, component);
+    bsod_line(margin, &y, line, 0xFFFFFFu);
+
+    line[0] = 0;
+    k_append(line, "Error: ");
+    k_append(line, detail);
+    bsod_line(margin, &y, line, 0xFFFFFFu);
+
+    bsod_kv(line, "Code: ", info ? info->code : 0u);
+    bsod_line(margin, &y, line, 0xFFFFFFu);
+
+    if (info && info->critical) {
+        bsod_line(margin, &y, "Status: CRITICAL - continuing without it is blocked.", 0xFF9B9Bu);
+    } else {
+        bsod_line(margin, &y, "Status: NON-CRITICAL - can be disabled and skipped.", 0x86EFACu);
+    }
+
+    y += 8;
+    fill_rect(margin, y, sw - margin * 2, 124, 0x061E55u);
+    draw_rect(margin, y, sw - margin * 2, 124, 0x6EA8FFu);
+    y += 14;
+    draw_text_t(margin + 14, y, BSOD_POST_OPT1, 0xFFFFFFu, 1);
+    y += 26;
+    draw_text_t(margin + 14, y, BSOD_POST_OPT2,
+                (info && info->critical) ? 0x8FA8D8u : 0xFFFFFFu, 1);
+    y += 26;
+    draw_text_t(margin + 14, y, "[3] Reboot", 0xFFFFFFu, 1);
+    y += 26;
+    draw_text_t(margin + 14, y, "[4] Power Off", 0xFFFFFFu, 1);
+
+    y += 34;
+    if (notice && notice[0]) {
+        fill_rect(margin, y - 5, sw - margin * 2, 22, 0x051A4Du);
+        draw_text_t(margin + 8, y, notice, notice_color, 1);
+    }
+
+    draw_text_t(margin, sh - 36, "Select a recovery action with keys 1-4.", 0x8FB8FFu, 1);
+    swap_buffers();
+}
+
+int bsod_post_menu(const bsod_post_info_t *info)
+{
+    const char *notice = info ? info->notice : 0;
+    uint32_t notice_color = 0xFFB86Bu;
+    uint8_t sc;
+
+    kbd_flush();
+    bsod_post_draw(info, notice, notice_color);
+    for (;;) {
+        ps2_kbd_poll();
+        while (kbd_ring_pop(&sc)) {
+            if (sc & 0x80) continue; /* key release */
+            if (sc == 0x02) return BSOD_POST_AUTO;
+            if (sc == 0x03) {
+                if (info && info->critical) {
+                    notice = BSOD_POST_CRIT_MSG;
+                    notice_color = 0xFF6B6Bu;
+                    bsod_post_draw(info, notice, notice_color);
+                    continue;
+                }
+                return BSOD_POST_CONTINUE;
+            }
+            if (sc == 0x04) return BSOD_POST_REBOOT;
+            if (sc == 0x05) return BSOD_POST_POWEROFF;
+        }
+        __asm__ __volatile__("pause");
+    }
+}
+
 static void bsod_halt_forever(void)
 {
     __asm__ __volatile__("cli");

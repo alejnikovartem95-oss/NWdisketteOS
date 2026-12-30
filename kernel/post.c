@@ -7,8 +7,9 @@
  * FDC boot sector read, NWFS directory signature, ATA HDD presence,
  * PCI scan, network NIC and UHCI USB controller status.
  *
- * Critical failures (heap, boot sector, corrupt NWFS) continue into the
- * matching Blue Screen of Death variant so the user sees what broke.
+ * Any failed component (red [X]) opens the interactive POST failure / BSOD
+ * menu: auto-recovery, continue without non-critical component, reboot or
+ * power off. Critical components cannot be skipped.
  */
 
 #include <stdint.h>
@@ -52,7 +53,7 @@ static const char *post_status_text(int st)
     switch (st) {
         case POST_OK:   return "[ OK ]";
         case POST_WARN: return "[WARN]";
-        case POST_FAIL: return "[FAIL]";
+        case POST_FAIL: return "[X]";
         default:        return "[SKIP]";
     }
 }
@@ -146,15 +147,18 @@ static void post_draw(int complete, int safe_mode)
     swap_buffers();
 }
 
-static void post_add_row(const char *name, int status, const char *detail)
+static int post_add_row(const char *name, int status, const char *detail)
 {
     post_row_t *r;
-    if (g_post_row_count >= POST_MAX_ROWS) return;
-    r = &g_post_rows[g_post_row_count++];
+    int idx;
+    if (g_post_row_count >= POST_MAX_ROWS) return -1;
+    idx = g_post_row_count++;
+    r = &g_post_rows[idx];
     r->name = name;
     r->status = status;
     k_strncpy(r->detail, detail ? detail : "", (int)sizeof(r->detail) - 1);
     r->detail[sizeof(r->detail) - 1] = 0;
+    return idx;
 }
 
 static const char *preboot_step_name(int i)
@@ -342,15 +346,86 @@ void preboot_scan_screen(void)
     g_last_char = 0;
 }
 
+enum {
+    POST_REC_NONE = 0,
+    POST_REC_KBD,
+    POST_REC_FDC,
+    POST_REC_NET
+};
+
+static const char POST_AUTO_STUB_MSG[] =
+    "\207\240\243\253\343\350\252\240: \240\242\342\256\242\256\341\341\342\240\255\256\242\253\245\255\250\245"
+    " \241\343\244\245\342 \340\240\341\350\250\340\245\255\256 \257\256\247\246\245";
+
+static void post_attempt_recovery(int recovery)
+{
+    switch (recovery) {
+        case POST_REC_KBD:
+            ps2_kbd_init();
+            break;
+        case POST_REC_FDC:
+            fdc_init();
+            break;
+        case POST_REC_NET:
+            drivers_init();
+            break;
+        default:
+            break;
+    }
+}
+
+/* Returns 1 when POST should restart its checks after a recovery attempt,
+ * or 0 when the user chose to continue without a non-critical component. */
+static int post_failure_dialog(int row_idx, int kind, const char *component,
+                               const char *detail, uint32_t code,
+                               int critical, int recovery)
+{
+    bsod_post_info_t info;
+    const char *notice = 0;
+    int choice;
+
+    info.kind = kind;
+    info.title = "POST COMPONENT FAILURE";
+    info.component = component;
+    info.detail = detail;
+    info.code = code;
+    info.critical = critical;
+    info.notice = 0;
+
+    for (;;) {
+        info.notice = notice;
+        choice = bsod_post_menu(&info);
+        if (choice == BSOD_POST_REBOOT) {
+            ps2_system_reset();
+        } else if (choice == BSOD_POST_POWEROFF) {
+            system_poweroff();
+        } else if (choice == BSOD_POST_CONTINUE) {
+            if (critical) continue;
+            if (row_idx >= 0 && row_idx < g_post_row_count) {
+                post_row_t *r = &g_post_rows[row_idx];
+                r->status = POST_SKIP;
+                k_strncpy(r->detail, "disabled by user", (int)sizeof(r->detail) - 1);
+                r->detail[sizeof(r->detail) - 1] = 0;
+            }
+            return 0;
+        } else if (choice == BSOD_POST_AUTO) {
+            if (recovery == POST_REC_NONE) {
+                notice = POST_AUTO_STUB_MSG;
+                continue;
+            }
+            post_attempt_recovery(recovery);
+            return 1;
+        }
+    }
+}
+
 void post_screen_show(int safe_mode)
 {
     static uint8_t sec[512];
     int i;
-    int critical_kind = -1;
-    const char *critical_msg = 0;
-    uint32_t critical_code = 0;
     char detail[64];
 
+post_restart:
     g_post_row_count = 0;
     kbd_flush();
     g_last_key = KEY_NONE;
@@ -371,7 +446,11 @@ void post_screen_show(int safe_mode)
             k_append(detail, " ms");
             post_add_row("CPU / IDT / PIT", POST_OK, detail);
         } else {
-            post_add_row("CPU / IDT / PIT", POST_FAIL, "PIT timer did not advance");
+            const char *d = "PIT timer did not advance";
+            int row = post_add_row("CPU / IDT / PIT", POST_FAIL, d);
+            if (post_failure_dialog(row, BSOD_KIND_PANIC, "CPU / IDT / PIT",
+                                    d, 0x50495401u, 1, POST_REC_NONE))
+                goto post_restart;
         }
     }
     post_draw(0, safe_mode);
@@ -389,10 +468,11 @@ void post_screen_show(int safe_mode)
             k_append(detail, " KB");
             post_add_row("Memory / heap", POST_OK, detail);
         } else {
-            post_add_row("Memory / heap", POST_FAIL, "heap metadata invalid");
-            critical_kind = BSOD_KIND_MEMORY;
-            critical_msg = "POST: heap metadata check failed";
-            critical_code = 0x4D454D01u;
+            const char *d = "heap metadata invalid";
+            int row = post_add_row("Memory / heap", POST_FAIL, d);
+            if (post_failure_dialog(row, BSOD_KIND_MEMORY, "Memory / heap",
+                                    d, 0x4D454D01u, 1, POST_REC_NONE))
+                goto post_restart;
         }
     }
     post_draw(0, safe_mode);
@@ -412,10 +492,11 @@ void post_screen_show(int safe_mode)
             k_append(detail, (g_video_flags & 1) ? "on" : "off");
             post_add_row("Video / framebuffer", POST_OK, detail);
         } else {
-            post_add_row("Video / framebuffer", POST_FAIL, "invalid mode/pitch");
-            critical_kind = BSOD_KIND_BOOT;
-            critical_msg = "POST: framebuffer geometry is invalid";
-            critical_code = 0x56494445u;
+            const char *d = "invalid mode/pitch";
+            int row = post_add_row("Video / framebuffer", POST_FAIL, d);
+            if (post_failure_dialog(row, BSOD_KIND_BOOT, "Video / framebuffer",
+                                    d, 0x56494445u, 1, POST_REC_NONE))
+                goto post_restart;
         }
     }
     post_draw(0, safe_mode);
@@ -424,7 +505,11 @@ void post_screen_show(int safe_mode)
     if (ps2_post_test()) {
         post_add_row("PS/2 keyboard", POST_OK, "controller echo 0xEE ok");
     } else {
-        post_add_row("PS/2 keyboard", POST_FAIL, "keyboard echo failed");
+        const char *d = "keyboard echo failed";
+        int row = post_add_row("PS/2 keyboard", POST_FAIL, d);
+        if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 keyboard",
+                                d, 0x50533201u, 1, POST_REC_KBD))
+            goto post_restart;
     }
     post_draw(0, safe_mode);
 
@@ -436,23 +521,21 @@ void post_screen_show(int safe_mode)
             post_add_row("Floppy FDD0 LBA 0", POST_WARN, "read ok, no 0x55AA");
         }
     } else {
-        post_add_row("Floppy FDD0 LBA 0", POST_FAIL, "boot sector read failed");
-        if (critical_kind < 0) {
-            critical_kind = BSOD_KIND_BOOT;
-            critical_msg = "POST: cannot read floppy boot sector LBA 0";
-            critical_code = 0x46444330u;
-        }
+        const char *d = "boot sector read failed";
+        int row = post_add_row("Floppy FDD0 LBA 0", POST_FAIL, d);
+        if (post_failure_dialog(row, BSOD_KIND_BOOT, "Floppy FDD0 LBA 0",
+                                d, 0x46444330u, 1, POST_REC_FDC))
+            goto post_restart;
     }
     post_draw(0, safe_mode);
 
     /* 6. NWFS directory signature (read-only, never auto-formats) */
     if (!block_read(BLK_FDD0, NWFS_DIR_LBA, sec, 1)) {
-        post_add_row("NWFS volume LBA 600", POST_FAIL, "directory read failed");
-        if (critical_kind < 0) {
-            critical_kind = BSOD_KIND_STORAGE;
-            critical_msg = "POST: cannot read NWFS directory at LBA 600";
-            critical_code = 0x4E574631u;
-        }
+        const char *d = "directory read failed";
+        int row = post_add_row("NWFS volume LBA 600", POST_FAIL, d);
+        if (post_failure_dialog(row, BSOD_KIND_STORAGE, "NWFS volume LBA 600",
+                                d, 0x4E574631u, 1, POST_REC_FDC))
+            goto post_restart;
     } else if (sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S') {
         int files = 0;
         for (i = 0; i < NWFS_MAX_FILES; i++) {
@@ -476,12 +559,11 @@ void post_screen_show(int safe_mode)
         if (blank) {
             post_add_row("NWFS volume LBA 600", POST_OK, "unformatted (auto-init)");
         } else {
-            post_add_row("NWFS volume LBA 600", POST_FAIL, "bad NWFS signature");
-            if (critical_kind < 0) {
-                critical_kind = BSOD_KIND_STORAGE;
-                critical_msg = "POST: NWFS signature missing at LBA 600";
-                critical_code = 0x4E574632u;
-            }
+            const char *d = "bad NWFS signature";
+            int row = post_add_row("NWFS volume LBA 600", POST_FAIL, d);
+            if (post_failure_dialog(row, BSOD_KIND_STORAGE, "NWFS volume LBA 600",
+                                    d, 0x4E574632u, 1, POST_REC_NONE))
+                goto post_restart;
         }
     }
     post_draw(0, safe_mode);
@@ -521,7 +603,11 @@ void post_screen_show(int safe_mode)
         k_append(detail, " ready");
         post_add_row("Network NIC", POST_OK, detail);
     } else {
-        post_add_row("Network NIC", POST_WARN, "no NIC detected (optional)");
+        const char *d = "no NIC detected";
+        int row = post_add_row("Network NIC", POST_FAIL, d);
+        if (post_failure_dialog(row, BSOD_KIND_NETWORK, "Network NIC",
+                                d, 0x4E494330u, 0, POST_REC_NET))
+            goto post_restart;
     }
     post_draw(0, safe_mode);
 
@@ -541,10 +627,6 @@ void post_screen_show(int safe_mode)
     kbd_flush();
     g_last_key = KEY_NONE;
     g_last_char = 0;
-
-    if (critical_kind >= 0) {
-        bsod_show(critical_kind, 0, critical_msg, critical_code, 0);
-    }
 }
 
 void boot_post_screen(void)
