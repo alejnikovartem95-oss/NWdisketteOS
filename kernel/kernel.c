@@ -12,7 +12,6 @@
 extern int login_screen_active;
 #include "nw_shell.h"
 #include "drivers.h"
-extern void post_screen_show(int safe_mode);
 #include "block.h"
 #include "mem.h"
 
@@ -43,7 +42,6 @@ void kernel_main(void) {
 
     __asm__ __volatile__("cli");
     memset(__bss_start, 0, (size_t)(__bss_end - __bss_start));
-    kmalloc_init();
     video_init_from_bootloader();
     irq_install();     /* IDT + PIC remap + 1 kHz PIT, CPU still has IF=0 */
     ps2_kbd_init();    /* keyboard-only early init; IRQ12 stays masked */
@@ -56,9 +54,8 @@ void kernel_main(void) {
     outb(0xA1, 0xFF); /* keep slave PIC masked for now; enabled on normal boot */
     __asm__ __volatile__("sti" ::: "memory");
 
-    /* Minimal baseline: FDC + block devices. No RTL8139 / no USB here. */
-    fdc_init();
-    block_init();
+    /* Real pre-boot scan (memory, FDC/ATA, boot/NWFS, devices) before menu. */
+    preboot_scan_screen();
 
     for (;;) {
         if (need_redraw) {
@@ -96,8 +93,8 @@ void kernel_main(void) {
             kbd_flush(); g_mouse_cycle = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;
         } else if (g_last_char == '6') {
             g_safe_mode = 0;
-            post_screen_show(g_safe_mode);
             ensure_full_drivers();
+            post_screen_show(g_safe_mode);
             launch_gui_os();
             kbd_flush(); g_mouse_cycle = 0; g_mouse_buttons = 0; g_prev_mouse_buttons = 0;
             cursor_forget(); g_focus = -1; selected = 0; need_redraw = 1; g_last_key = KEY_NONE; g_last_char = 0; continue;

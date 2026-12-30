@@ -56,6 +56,9 @@ int  nwfs_save_meta_in(uint8_t dir, const char *name, const void *data, uint16_t
                        uint16_t year, uint8_t month, uint8_t day);
 int  nwfs_load(const char *name, void *data, uint16_t max, uint16_t *out_size);
 int  nwfs_load_in(uint8_t dir, const char *name, void *data, uint16_t max, uint16_t *out_size);
+/* Delete: 1 ok, 0 I/O error (directory entry write failed, file kept),
+ * -1 not found. Directory entry is cleared first (verified by read-back),
+ * then the slot's data sectors are wiped. */
 int  nwfs_delete(const char *name);
 int  nwfs_delete_in(uint8_t dir, const char *name);
 /* File-manager operations.

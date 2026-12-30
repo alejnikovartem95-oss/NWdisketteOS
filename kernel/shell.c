@@ -14,6 +14,8 @@
 #include "drivers.h"
 #include "mem.h"
 #include "block.h"
+#include "nw_bsod.h"
+#include "ps2.h"
 
 /* --- variable support -------------------------------------------------- */
 #define VAR_MAX 32
@@ -147,6 +149,7 @@ const Cmd TERM_CMDS[TERM_NCMD] = {
     { "ps",     "list tasks" },
     { "kill",   "kill <pid>" },
     { "about",  "about" },
+    { "bsod",   "bsod <kind> test BSOD" },
     { "reboot", "reboot" },
     { "shutdown", "shutdown" }
 };
@@ -1306,9 +1309,35 @@ void term_exec_str(const char *input, int from_script) {
         volatile uint32_t z = 0; volatile uint32_t x = 1; x = x / z; (void)x;
     } else if (k_streq(cmd, "panic")) {
         __asm__ __volatile__("ud2");
+    } else if (k_streq(cmd, "bsod")) {
+        if (k_streq(arg, "exception") || k_streq(arg, "cpu")) {
+            __asm__ __volatile__("int3");
+            for (;;) __asm__ __volatile__("cli; hlt");
+        } else if (k_streq(arg, "panic")) {
+            kernel_panic("Test kernel panic from nwsh", 0xDEAD0001u);
+        } else if (k_streq(arg, "memory") || k_streq(arg, "mem")) {
+            bsod_show(BSOD_KIND_MEMORY, "MEMORY ERROR",
+                      "Test memory error from nwsh", 0x4D454D02u, 0);
+        } else if (k_streq(arg, "storage") || k_streq(arg, "disk")) {
+            bsod_show(BSOD_KIND_STORAGE, "STORAGE ERROR",
+                      "Test storage error from nwsh", 0x53544F02u, 0);
+        } else if (k_streq(arg, "boot")) {
+            bsod_show(BSOD_KIND_BOOT, "BOOT ERROR",
+                      "Test boot error from nwsh", 0x424F4F02u, 0);
+        } else if (k_streq(arg, "network") || k_streq(arg, "net")) {
+            bsod_show(BSOD_KIND_NETWORK, "NETWORK ERROR",
+                      "Test network error from nwsh", 0x4E455402u, 0);
+        } else if (k_streq(arg, "gui")) {
+            bsod_show(BSOD_KIND_GUI, "GUI ERROR",
+                      "Test GUI error from nwsh", 0x47554902u, 0);
+        } else if (k_streq(arg, "unknown")) {
+            bsod_show(BSOD_KIND_UNKNOWN, "SYSTEM STOP",
+                      "Test unknown fatal error", 0x53544F50u, 0);
+        } else {
+            term_put("Usage: bsod <exception|panic|memory|storage|boot|network|gui|unknown>", TC_AMBER);
+        }
     } else if (k_streq(cmd, "reboot")) {
-        outb(0x64, 0xFE);
-        for (;;) __asm__ __volatile__("cli; hlt");
+        ps2_system_reset();
     } else if (k_streq(cmd, "shutdown") || k_streq(cmd, "poweroff")) {
         term_put("Powering off...", TC_CYAN);
         system_poweroff();

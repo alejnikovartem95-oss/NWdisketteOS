@@ -9,7 +9,7 @@
 #define TERM_HIST     16
 #define STR_PROMPT    "A:\\> "
 #define STR_PROMPT_LEN 5
-#define TERM_NCMD 38
+#define TERM_NCMD 39
 
 typedef struct { const char *name; const char *desc; } Cmd;
 typedef struct { char text[TERM_MAX_COLS + 1]; uint32_t color; } TermLine;

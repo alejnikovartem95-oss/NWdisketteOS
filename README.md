@@ -7,10 +7,11 @@
 ## Описание (RU)
 
 **NWdisketteOS** — это хобби-операционная система для архитектуры **x86 (32-bit)**, написанная на **C и NASM**.  
-Система загружается с образа дискеты **1.44 МБ**, ядро занимает примерно **~125 КБ**, работает в защищённом режиме и рассчитана на **512 МБ ОЗУ**.
+Система загружается с образа дискеты **1.44 МБ**, ядро занимает примерно **~150 КБ**, работает в защищённом режиме и рассчитана на **512 МБ ОЗУ**.
 
 ### Ключевые возможности
-- **POST-сканирование оборудования** при старте и загрузочное меню.
+- **Настоящий POST-экран** перед GUI (PIT/heap/видео/PS-2/FDC/NWFS/ATA/PCI/NIC/USB) и загрузочное меню.
+- **Варианты Blue Screen of Death** с кодом, исключением/EIP/регистрами и подсказкой по восстановлению (`EXCEPTION`, `PANIC`, `MEMORY`, `STORAGE`, `BOOT`, `NETWORK`, `GUI`, `UNKNOWN`).
 - **Экран входа пользователя** (профили/вход перед рабочим столом).
 - **VESA-графический интерфейс** (800x600..1280x720+) с зимним оформлением (снежинки, гирлянда, тематические элементы).
 - Собственная файловая система **NWFS v2.1** (работа с FDD/HDD).
@@ -72,10 +73,11 @@ make clean    # очистить build/
 ## Description (EN)
 
 **NWdisketteOS** is a hobby **32-bit x86** operating system written in **C and NASM**.  
-It boots from a **1.44 MB floppy image**, has a kernel of about **~125 KB**, runs in protected mode, and is designed for **512 MB RAM**.
+It boots from a **1.44 MB floppy image**, has a kernel of about **~150 KB**, runs in protected mode, and is designed for **512 MB RAM**.
 
 ### Key features
-- **Hardware POST scan** at startup and a boot menu.
+- **Real POST screen** before the GUI (PIT/heap/video/PS-2/FDC/NWFS/ATA/PCI/NIC/USB) and a boot menu.
+- **Blue Screen of Death variants** with code, exception/EIP/registers and recovery hint (`EXCEPTION`, `PANIC`, `MEMORY`, `STORAGE`, `BOOT`, `NETWORK`, `GUI`, `UNKNOWN`).
 - **User login screen** before entering the desktop.
 - **VESA GUI** (800x600..1280x720+) with winter/New Year styling (snowflakes, garland, themed UI).
 - Custom **NWFS v2.1** filesystem (FDD/HDD support).

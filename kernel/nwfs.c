@@ -69,14 +69,43 @@ int nwfs_dir_quota(uint8_t dir) {
 
 static int nwfs_dev(void) { return BLK_FDD0; }
 
+/* Write the NWFS directory sector, verify it by read-back, and retry on
+ * error. If commit fails, try to restore the previous directory image so a
+ * failed metadata update never leaves a half-applied entry on disk. */
+static int nwfs_write_dir_verified(const uint8_t *sec, const uint8_t *backup)
+{
+    static uint8_t chk[512];
+    int attempt, i;
+    for (attempt = 0; attempt < 3; attempt++) {
+        if (!block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) continue;
+        if (!block_read(nwfs_dev(), NWFS_DIR_LBA, chk, 1)) continue;
+        for (i = 0; i < 512; i++) {
+            if (chk[i] != sec[i]) break;
+        }
+        if (i == 512) return 1;
+    }
+    if (backup) {
+        for (attempt = 0; attempt < 3; attempt++) {
+            if (block_write(nwfs_dev(), NWFS_DIR_LBA, backup, 1)) break;
+        }
+    }
+    return 0;
+}
+
 static int nwfs_read_dir(uint8_t *sec) {
     if (!block_read(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) return 0;
     if (!(sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S')) {
-        int i;
+        int i, blank = 1;
+        for (i = 0; i < 512; i++) {
+            if (sec[i] != 0) { blank = 0; break; }
+        }
+        /* Only auto-format a truly blank volume; never overwrite a corrupt
+         * non-empty sector that may still contain recoverable data. */
+        if (!blank) return 0;
         for (i = 0; i < 512; i++) sec[i] = 0;
         sec[0] = 'N'; sec[1] = 'W'; sec[2] = 'F'; sec[3] = 'S';
         sec[4] = 3; /* version */
-        if (!block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) return 0;
+        if (!nwfs_write_dir_verified(sec, 0)) return 0;
     } else {
         /* upgrade marker to v3 on write later; accept v2/v3 */
         if (sec[4] < 2) sec[4] = 3;
@@ -199,14 +228,29 @@ static int nwfs_quota_ok(uint8_t dir, int slot, int already_in_dir) {
     return (nwfs_dir_count(dir) < quota) ? 1 : 0;
 }
 
+static int nwfs_write_slot(int slot, const uint8_t *data, uint16_t size) {
+    static uint8_t buf[512];
+    uint16_t left = size;
+    const uint8_t *p = data;
+    int s;
+    for (s = 0; s < NWFS_SLOT_SECTORS; s++) {
+        uint16_t j, chunk = left > 512 ? 512 : left;
+        for (j = 0; j < 512; j++) buf[j] = 0;
+        for (j = 0; j < chunk; j++) buf[j] = p[j];
+        if (!block_write(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + s), buf, 1)) return 0;
+        if (left > 512) { left -= 512; p += 512; } else { left = 0; p += chunk; }
+    }
+    return 1;
+}
+
 int nwfs_save_meta_in(uint8_t dir, const char *name, const void *data, uint16_t size, uint8_t type,
                       uint16_t year, uint8_t month, uint8_t day) {
     static uint8_t sec[512];
-    static uint8_t buf[512];
+    static uint8_t oldsec[512];
+    static uint8_t oldbuf[NWFS_MAX_SIZE];
     int i, slot = -1, free_slot = -1, write_slot;
-    uint16_t left = size;
-    const uint8_t *p = (const uint8_t*)data;
-    int replacing_same = 0;
+    int replacing_same = 0, restore_old_data = 0;
+    uint16_t old_size = 0;
 
     if (!name || !name[0]) return 0;
     dir = nwfs_norm_dir(dir);
@@ -222,21 +266,34 @@ int nwfs_save_meta_in(uint8_t dir, const char *name, const void *data, uint16_t 
     if (slot < 0) return -1;
     if (!nwfs_quota_ok(dir, slot, replacing_same)) return -2; /* quota exceeded */
 
+    for (i = 0; i < 512; i++) oldsec[i] = sec[i];
+
     /* Atomic replace: write new data to a free slot first, then switch directory entry.
-     * If data write fails, the old file remains intact. */
+     * If data write fails, the old file remains intact. When no free slot exists,
+     * keep a copy of the old slot and restore it if overwriting or commit fails. */
     write_slot = (replacing_same && free_slot >= 0) ? free_slot : slot;
-    for (i = 0; i < NWFS_SLOT_SECTORS; i++) {
-        uint16_t j, chunk = left > 512 ? 512 : left;
-        for (j = 0; j < 512; j++) buf[j] = 0;
-        for (j = 0; j < chunk; j++) buf[j] = p[j];
-        if (!block_write(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + write_slot * NWFS_SLOT_SECTORS + i), buf, 1)) return 0;
-        if (left > 512) { left -= 512; p += 512; } else { left = 0; p += chunk; }
+    if (replacing_same && write_slot == slot) {
+        old_size = nwfs_ent(sec, slot)->size;
+        for (i = 0; i < NWFS_SLOT_SECTORS; i++) {
+            if (!block_read(nwfs_dev(),
+                            (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + i),
+                            oldbuf + i * 512, 1)) return 0;
+        }
+        restore_old_data = 1;
+    }
+    if (!nwfs_write_slot(write_slot, (const uint8_t*)data, size)) {
+        if (restore_old_data) nwfs_write_slot(slot, oldbuf, old_size);
+        return 0;
     }
 
     if (replacing_same && write_slot != slot) nwfs_memzero(nwfs_ent(sec, slot), sizeof(nwfs_disk_entry_t));
     nwfs_fill_entry(nwfs_ent(sec, write_slot), name, size, type, dir, year, month, day);
     sec[4] = 3;
-    return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+    if (!nwfs_write_dir_verified(sec, oldsec)) {
+        if (restore_old_data) nwfs_write_slot(slot, oldbuf, old_size);
+        return 0;
+    }
+    return 1;
 }
 
 int nwfs_save_meta(const char *name, const void *data, uint16_t size, uint8_t type,
@@ -284,7 +341,7 @@ int nwfs_load_in(uint8_t dir, const char *name, void *data, uint16_t max, uint16
     size = nwfs_ent(sec, slot)->size;
     if (size > max) size = max;
     left = size;
-    for (i = 0; i < NWFS_SLOT_SECTORS; i++) {
+    for (i = 0; i < NWFS_SLOT_SECTORS && left > 0; i++) {
         uint16_t j, chunk = left > 512 ? 512 : left;
         if (!block_read(nwfs_dev(), (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + i), buf, 1)) return 0;
         for (j = 0; j < chunk; j++) p[j] = buf[j];
@@ -297,27 +354,50 @@ int nwfs_load(const char *name, void *data, uint16_t max, uint16_t *out_size) {
     return nwfs_load_in(NWFS_DIR_HOME, name, data, max, out_size);
 }
 
+static void nwfs_wipe_slot_data(int slot) {
+    static uint8_t zero[512];
+    int s;
+    for (s = 0; s < NWFS_SLOT_SECTORS; s++) {
+        block_write(nwfs_dev(),
+                    (uint32_t)(NWFS_DATA_LBA + slot * NWFS_SLOT_SECTORS + s),
+                    zero, 1);
+    }
+}
+
 int nwfs_delete_in(uint8_t dir, const char *name) {
     static uint8_t sec[512];
-    int i;
+    static uint8_t oldsec[512];
+    int i, slot = -1;
     if (!name || !name[0]) return 0;
     dir = nwfs_norm_dir(dir);
     if (!nwfs_read_dir(sec)) return 0;
     for (i = 0; i < NWFS_MAX_FILES; i++) {
         nwfs_disk_entry_t *e = nwfs_ent(sec, i);
         if (e->used && nwfs_norm_dir(e->dir_id) == dir && nwfs_name_eq(e->name, name)) {
-            nwfs_memzero(e, sizeof(*e));
-            sec[4] = 3;
-            return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+            slot = i;
+            break;
         }
     }
-    return -1;
+    if (slot < 0) return -1;
+
+    /* Commit by clearing only the directory entry and verify by read-back.
+     * Until this write succeeds the file stays intact; on failure restore
+     * the old directory image. */
+    for (i = 0; i < 512; i++) oldsec[i] = sec[i];
+    nwfs_memzero(nwfs_ent(sec, slot), sizeof(nwfs_disk_entry_t));
+    sec[4] = 3;
+    if (!nwfs_write_dir_verified(sec, oldsec)) return 0;
+
+    /* Data is wiped only after deletion is committed (best effort). */
+    nwfs_wipe_slot_data(slot);
+    return 1;
 }
 int nwfs_delete(const char *name) { return nwfs_delete_in(NWFS_DIR_HOME, name); }
 
 int nwfs_rename_in(uint8_t dir, const char *old_name, const char *new_name) {
     static uint8_t sec[512];
-    int old_slot, new_slot;
+    static uint8_t oldsec[512];
+    int i, old_slot, new_slot;
     if (!nwfs_valid_name(old_name) || !nwfs_valid_name(new_name)) return -3;
     dir = nwfs_norm_dir(dir);
     if (!nwfs_read_dir(sec)) return 0;
@@ -326,14 +406,16 @@ int nwfs_rename_in(uint8_t dir, const char *old_name, const char *new_name) {
     if (nwfs_name_eq(old_name, new_name)) return 1;
     new_slot = nwfs_find_slot(sec, dir, new_name);
     if (new_slot >= 0) return -2;
+    for (i = 0; i < 512; i++) oldsec[i] = sec[i];
     nwfs_name_copy(nwfs_ent(sec, old_slot)->name, new_name);
     sec[4] = 3;
-    return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+    return nwfs_write_dir_verified(sec, oldsec) ? 1 : 0;
 }
 
 int nwfs_move_in(uint8_t src_dir, const char *name, uint8_t dst_dir) {
     static uint8_t sec[512];
-    int slot;
+    static uint8_t oldsec[512];
+    int i, slot;
     if (!nwfs_valid_name(name)) return -1;
     src_dir = nwfs_norm_dir(src_dir);
     dst_dir = nwfs_norm_dir(dst_dir);
@@ -343,9 +425,10 @@ int nwfs_move_in(uint8_t src_dir, const char *name, uint8_t dst_dir) {
     if (slot < 0) return -1;
     if (nwfs_find_slot(sec, dst_dir, name) >= 0) return -2;
     if (nwfs_dir_count(dst_dir) >= nwfs_dir_quota(dst_dir)) return -3;
+    for (i = 0; i < 512; i++) oldsec[i] = sec[i];
     nwfs_ent(sec, slot)->dir_id = dst_dir;
     sec[4] = 3;
-    return block_write(nwfs_dev(), NWFS_DIR_LBA, sec, 1) ? 1 : 0;
+    return nwfs_write_dir_verified(sec, oldsec) ? 1 : 0;
 }
 
 int nwfs_copy_in(uint8_t src_dir, const char *name, uint8_t dst_dir, const char *dst_name) {
@@ -405,38 +488,136 @@ static void nwfs_append_hex(char *dst, int max, uint32_t v) {
     tmp[8] = 0; nwfs_append(dst, max, tmp);
 }
 
+static void nwfs_fsck_tag(char *dst, int max, int *first, const char *tag) {
+    if (!*first) nwfs_append(dst, max, ",");
+    nwfs_append(dst, max, tag);
+    *first = 0;
+}
+
 int nwfs_fsck(char *report, int report_max) {
     static uint8_t sec[512];
-    int i, bad = 0, used = 0;
+    static uint8_t buf[512];
+    int i, j, bad = 0, used = 0;
+    int counts[NWFS_DIR_COUNT] = { 0, 0, 0, 0 };
+    int tags = 0;
+    enum {
+        FSCK_VER   = 1 << 0,
+        FSCK_DIR   = 1 << 1,
+        FSCK_NAME  = 1 << 2,
+        FSCK_SIZE  = 1 << 3,
+        FSCK_TYPE  = 1 << 4,
+        FSCK_DUP   = 1 << 5,
+        FSCK_QUOTA = 1 << 6,
+        FSCK_DATA  = 1 << 7
+    };
+
     if (report && report_max > 0) report[0] = 0;
-    if (!nwfs_read_dir(sec)) {
+    /* Read the directory sector directly: fsck must never auto-create or
+     * rewrite filesystem metadata. */
+    if (!block_read(nwfs_dev(), NWFS_DIR_LBA, sec, 1)) {
         if (report) nwfs_append(report, report_max, "NWFS: cannot read directory sector");
         return -1;
     }
-    if (!(sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S')) bad++;
+    if (!(sec[0] == 'N' && sec[1] == 'W' && sec[2] == 'F' && sec[3] == 'S')) {
+        int blank = 1;
+        for (i = 0; i < 512; i++) {
+            if (sec[i] != 0) { blank = 0; break; }
+        }
+        if (blank) {
+            if (report) nwfs_append(report, report_max, "NWFS fsck: unformatted (ok)");
+            return 0;
+        }
+        if (report) nwfs_append(report, report_max, "NWFS fsck: bad signature");
+        return 1;
+    }
+    if (sec[4] < 2 || sec[4] > 3) {
+        bad++;
+        tags |= FSCK_VER;
+    }
+
     for (i = 0; i < NWFS_MAX_FILES; i++) {
         nwfs_disk_entry_t *e = nwfs_ent(sec, i);
-        if (e->used) {
-            used++;
-            if (e->size > NWFS_MAX_SIZE) bad++;
-            if (e->name[0] == 0) bad++;
-            if (nwfs_dir_quota(nwfs_norm_dir(e->dir_id)) == 0 && e->dir_id != NWFS_DIR_ROOT) bad++;
+        if (!e->used) continue;
+        used++;
+
+        if (e->dir_id >= NWFS_DIR_COUNT) {
+            bad++;
+            tags |= FSCK_DIR;
+        } else {
+            counts[e->dir_id]++;
+        }
+
+        {
+            int nlen = 0, name_ok = 1;
+            while (nlen < NWFS_NAME_LEN && e->name[nlen]) {
+                unsigned char c = (unsigned char)e->name[nlen];
+                if (c <= 32 || c >= 127 || c == '/' || c == '\\') name_ok = 0;
+                nlen++;
+            }
+            if (nlen == 0 || nlen >= NWFS_NAME_LEN) name_ok = 0; /* empty or unterminated */
+            if (!name_ok) {
+                bad++;
+                tags |= FSCK_NAME;
+            }
+        }
+        if (e->size > NWFS_MAX_SIZE) {
+            bad++;
+            tags |= FSCK_SIZE;
+        }
+        if (e->type > NWFS_T_SYS) {
+            bad++;
+            tags |= FSCK_TYPE;
+        }
+        for (j = 0; j < i; j++) {
+            nwfs_disk_entry_t *p = nwfs_ent(sec, j);
+            if (p->used && p->dir_id == e->dir_id && nwfs_name_eq(p->name, e->name)) {
+                bad++;
+                tags |= FSCK_DUP;
+                break;
+            }
+        }
+        /* Verify that all data sectors covered by the declared size are readable. */
+        {
+            int need = (int)(((uint32_t)e->size + 511u) / 512u);
+            int s;
+            if (need > NWFS_SLOT_SECTORS) need = NWFS_SLOT_SECTORS;
+            for (s = 0; s < need; s++) {
+                uint32_t lba = (uint32_t)(NWFS_DATA_LBA + i * NWFS_SLOT_SECTORS + s);
+                if (!block_read(nwfs_dev(), lba, buf, 1)) {
+                    bad++;
+                    tags |= FSCK_DATA;
+                    break;
+                }
+            }
         }
     }
-    /* quota check */
-    {
-        uint8_t dirs[3] = { NWFS_DIR_SYS, NWFS_DIR_HOME, NWFS_DIR_CACHE };
-        for (i = 0; i < 3; i++) {
-            int c = nwfs_dir_count(dirs[i]);
-            if (c > nwfs_dir_quota(dirs[i])) bad++;
+
+    for (i = 0; i < NWFS_DIR_COUNT; i++) {
+        if (counts[i] > nwfs_dir_quota((uint8_t)i)) {
+            bad++;
+            tags |= FSCK_QUOTA;
         }
     }
+
     if (report) {
         nwfs_append(report, report_max, "NWFS fsck: files=");
         nwfs_append_u(report, report_max, (uint32_t)used);
         nwfs_append(report, report_max, " bad=");
         nwfs_append_u(report, report_max, (uint32_t)bad);
         nwfs_append(report, report_max, bad ? " (issues)" : " (ok)");
+        if (tags) {
+            int first = 1;
+            nwfs_append(report, report_max, " [");
+            if (tags & FSCK_VER)   nwfs_fsck_tag(report, report_max, &first, "ver");
+            if (tags & FSCK_DIR)   nwfs_fsck_tag(report, report_max, &first, "dir");
+            if (tags & FSCK_NAME)  nwfs_fsck_tag(report, report_max, &first, "name");
+            if (tags & FSCK_SIZE)  nwfs_fsck_tag(report, report_max, &first, "size");
+            if (tags & FSCK_TYPE)  nwfs_fsck_tag(report, report_max, &first, "type");
+            if (tags & FSCK_DUP)   nwfs_fsck_tag(report, report_max, &first, "dup");
+            if (tags & FSCK_QUOTA) nwfs_fsck_tag(report, report_max, &first, "quota");
+            if (tags & FSCK_DATA)  nwfs_fsck_tag(report, report_max, &first, "data");
+            nwfs_append(report, report_max, "]");
+        }
     }
     return bad;
 }

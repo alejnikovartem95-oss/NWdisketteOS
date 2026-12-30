@@ -81,6 +81,7 @@ void speaker_on(uint32_t freq);
 void speaker_off(void);
 void speaker_beep(uint32_t freq, uint32_t ms);
 void speaker_beep_busy(uint32_t freq, uint32_t ms);
+void speaker_play_boot_melody(void);
 
 /* Network stack helpers (net.c) */
 int net_ready(void);

@@ -1386,7 +1386,7 @@ static int fdc_seek(uint8_t track, uint8_t head) {
         fdc_delay_ms(100);
         fdc_wait_ready();
         fdc_sense_int(&st0,&cyl);
-        if ((st0 & 0xC0) == 0 && (cyl == track || 1)) { g_fdc_track = track; return 1; }
+        if ((st0 & 0xC0) == 0 && cyl == track) { g_fdc_track = track; return 1; }
         fdc_recalibrate();
     }
     return 0;
@@ -1427,9 +1427,13 @@ static int fdc_transfer(int write, uint32_t lba, uint8_t *buf) {
             if (!done) { fdc_recalibrate(); continue; }
         }
         st0=st1=st2=r_cyl=r_head=r_sec=r_bps=0;
-        fdc_read_byte(&st0); fdc_read_byte(&st1); fdc_read_byte(&st2);
-        fdc_read_byte(&r_cyl); fdc_read_byte(&r_head); fdc_read_byte(&r_sec); fdc_read_byte(&r_bps);
-        if ((st0 & 0xC0) == 0) {
+        if (!fdc_read_byte(&st0) || !fdc_read_byte(&st1) || !fdc_read_byte(&st2) ||
+            !fdc_read_byte(&r_cyl) || !fdc_read_byte(&r_head) ||
+            !fdc_read_byte(&r_sec) || !fdc_read_byte(&r_bps)) {
+            fdc_recalibrate();
+            continue;
+        }
+        if ((st0 & 0xC0) == 0 && !(st1 & 0x27) && !(st2 & 0x05)) {
             if (!write) { int i; for (i=0;i<512;i++) buf[i] = fdc_dma_buf[i]; }
             return 1;
         }
@@ -1501,5 +1505,33 @@ void speaker_beep_busy(uint32_t freq, uint32_t ms)
     speaker_on(freq);
     loops = ms * 12000u;
     for (i = 0; i < loops; i++) __asm__ __volatile__("nop");
+    speaker_off();
+}
+
+/* Pleasant 8-bit boot arpeggio (C major), with short articulation gaps. */
+void speaker_play_boot_melody(void)
+{
+    static const uint16_t freqs[] = {
+        523, 659, 784, 1047, 988, 784,
+        880, 1047, 988, 784, 659, 587,
+        659, 784, 1047, 0
+    };
+    static const uint16_t durs[] = {
+        110, 110, 110, 180, 110, 110,
+        110, 180, 110, 110, 110, 110,
+        130, 130, 240, 140
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(freqs) / sizeof(freqs[0])); i++) {
+        if (freqs[i] == 0) {
+            speaker_off();
+            sleep_ms(durs[i]);
+        } else {
+            speaker_on(freqs[i]);
+            sleep_ms(durs[i]);
+            speaker_off();
+            sleep_ms(12);
+        }
+    }
     speaker_off();
 }

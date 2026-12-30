@@ -116,6 +116,38 @@ void ps2_kbd_init(void)
 }
 
 /* -------------------------------------------------------------------------- */
+/* POST keyboard check and system reset                                       */
+/* -------------------------------------------------------------------------- */
+
+int ps2_post_test(void)
+{
+    uint32_t flags;
+    uint8_t resp = 0;
+    int ok = 0;
+
+    __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    ps2_flush_output();
+    if (ps2_wait_inbuf()) {
+        outb(PS2_DATA_PORT, 0xEE); /* echo command */
+        if (ps2_wait_outbuf()) {
+            resp = inb(PS2_DATA_PORT);
+            if (resp == 0xEE) ok = 1;
+        }
+    }
+    ps2_flush_output();
+    if (flags & 0x200u) __asm__ __volatile__("sti" ::: "memory");
+    return ok;
+}
+
+__attribute__((noreturn))
+void ps2_system_reset(void)
+{
+    __asm__ __volatile__("cli");
+    if (ps2_wait_inbuf()) outb(PS2_STAT_PORT, 0xFE);
+    for (;;) __asm__ __volatile__("hlt");
+}
+
+/* -------------------------------------------------------------------------- */
 /* Boot Menu / text-mode safe poll                                            */
 /* -------------------------------------------------------------------------- */
 

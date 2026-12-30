@@ -9,6 +9,7 @@
 - `boot/boot.asm`: загружает Stage2 (4 сектора, LBA 1..4) в `0x8000`, выводит `B`/`J`/`E` на экран при старте/переходе/ошибке.
 - `boot/stage2.asm`: загружает ядро по секторам в `0x100000` (LBA 5..), читает служебную запись (LBA 2879) в `0x260000` (best effort), настраивает видео (Bochs DISPI / VBE fallback / legacy), включает A20, переходит в protected mode и прыгает в ядро.
 - Ядро инициализирует память/IDT/PIT/IRQ, мышь/клавиатуру, драйверы и показывает BIOS-style Boot Manager.
+- Перед входом в GUI (пункты 6/7 или Enter на них) выполняется настоящий **POST-экран** (`kernel/post.c`): каждая строка подтверждается реальной проверкой (PIT/IDT, heap, видеорежим/pitch, PS/2 echo, чтение boot-сектора FDD0, сигнатура NWFS LBA 600, ATA HDD0, PCI, NIC, UHCI), статусы `OK/WARN/FAIL/SKIP`, этапы отображаются по мере проверки; любая клавиша пропускает задержки. В Safe Mode проверки PCI/NIC/USB пропускаются, а экран показывается быстрее. Критический сбой POST (heap, видео, FDD boot sector, нечитаемая/повреждённая NWFS) открывает соответствующий BSOD.
 
 ### Пункты Boot Manager (7 пунктов)
 1. **Floppy Disk Diagnostics (check for bad sectors)** — реальный скан чтением LBA 0..2879 (1.44 MB). Показывает прогресс, скорость KB/s, elapsed, найденные bad/slow сектора (>50 ms). Если FDC нет — симуляция задержки чтения.
@@ -16,14 +17,38 @@
 3. **Recovery: Verify / Restore Kernel** — читает backup ядра с LBA 1000 (или использует RAM buffer), сравнивает CRC32 RAM-копии ядра (`0x00100000`) и backup; может восстановить ядро из backup в RAM.
 4. **File Recovery / Browse NWFS** — просмотр списка и содержимого файлов NWFS до запуска GUI, копирование между каталогами, удаление выбранного файла.
 5. **Install NWdisketteOS to Hard Disk (HDD)** — демонстрационный экран установки (прогресс/шаги), без реальной записи на HDD.
-6. **Boot NWdisketteOS from Floppy (Normal GUI)** — обычная загрузка GUI.
-7. **Boot Safe Mode (800x600, no sound/screensaver)** — безопасный режим: принудительно 800x600, без звука PC Speaker, screensaver отключён.
+6. **Boot NWdisketteOS from Floppy (Normal GUI)** — обычная загрузка GUI после настоящего POST-экрана (все проверки, включая PCI/NIC/USB).
+7. **Boot Safe Mode (800x600, no sound/screensaver)** — безопасный режим: принудительно 800x600, без звука PC Speaker, screensaver отключён; POST быстрый и без проверок PCI/NIC/USB (`SKIP`).
 
 ### Горячие клавиши Boot Manager
 - `↑/↓` — выбор пункта меню.
 - `Enter` — запустить выбранный пункт.
 - `1`..`7` — быстрый запуск пункта (в коде также обрабатываются цифровые символы для 2..7).
 - `Esc` — сбросить выбор на пункт 1 (в меню).
+
+### POST и Blue Screen of Death (BSOD)
+
+**POST (`kernel/post.c`)** — не декоративный splash, а последовательность реальных проверок с индикатором прогресса:
+- `CPU / IDT / PIT` — тики PIT/IDT (должны идти);
+- `Memory / heap` — `kmem_stats()`, корректность total/used/free;
+- `Video / framebuffer` — геометрия VESA/DISPI, bpp и pitch;
+- `PS/2 keyboard` — echo-команда `0xEE` контроллеру i8042;
+- `Floppy FDD0 LBA 0` — чтение boot-сектора и сигнатура `0x55AA`;
+- `NWFS volume LBA 600` — read-only чтение каталога, сигнатура `NWFS`, версия и число записей (пустой образ = `unformatted (auto-init)`);
+- `ATA HDD0` — наличие/размер HDD (опционально, `WARN` если нет);
+- `PCI bus scan`, `Network NIC`, `USB UHCI` — реальный статус драйверов в normal mode (`SKIP` в Safe Mode).
+
+**BSOD (`kernel/bsod.c`, `include/nw_bsod.h`)** — синий экран с конкретной причиной; `R` или `Enter` перезагружают систему через i8042 (`0xFE`), любая другая клавиша — halt. Варианты:
+- `EXCEPTION` — CPU-исключение из `isr_exception_handler`: вектор и имя (`#DE Divide Error`, `#UD Invalid Opcode`, `#PF Page Fault` и т.д.), error code, EIP/CS/EFLAGS, CR2, регистры EAX..ESP;
+- `PANIC` — явный `kernel_panic(msg, code)`: сообщение, код, EIP/ESP/EBP;
+- `MEMORY` — ошибка heap/нехватка памяти (total/used/free, подсказка);
+- `STORAGE` — сбой FDC/NWFS (LBA 600/601..728, подсказка про `fsck`/recovery);
+- `BOOT` — сбой POST/загрузки (видео, boot sector, подсказка про Boot Menu recovery);
+- `NETWORK` — ошибка NIC/сети (имя адаптера, число PCI-устройств);
+- `GUI` — ошибка GUI (видеорежим, подсказка про Safe Mode);
+- `UNKNOWN` — прочий фатальный STOP.
+
+Любой вариант доступен для проверки из `nwsh`: `bsod <exception|panic|memory|storage|boot|network|gui|unknown>`; исключения также вызываются `div0` и `panic` (`ud2`), а отказ критической проверки POST открывает BSOD автоматически.
 
 ### Клавиши в экранах Pre-GUI
 - **Diagnostics (scan):** `Esc` — отменить скан и вернуться.
@@ -139,11 +164,11 @@
   Пример: `ls`
 - `cat <file>` — вывести содержимое файла из NWFS.  
   Пример: `cat NOTE.TXT`
-- `rm <file>` — удалить файл из NWFS.  
+- `rm <file>` — удалить файл из NWFS (безопасное удаление: очистка записи каталога с проверкой чтением, затем затирание данных слота).  
   Пример: `rm NOTE.TXT`
 - `df` — статистика использования NWFS (слоты/байты/область на диске).  
   Пример: `df`
-- `fsck` — проверка целостности NWFS.  
+- `fsck` — read-only проверка целостности NWFS: сигнатура/версия, корректность `dir_id`, имён, размеров и типов, дубликаты имён, квоты каталогов, читаемость данных; отчёт с тегами проблем (`ver/dir/name/size/type/dup/quota/data`).  
   Пример: `fsck`
 - `clone_test` — dry-run проверки клонирования NWFS (`FDD0 -> HDD0`, без записи; HDD0 может отсутствовать как stub).  
   Пример: `clone_test`
@@ -190,14 +215,15 @@
   Пример: `dns example.com`
 
 ### Отладочные (опасные/тестовые)
-- `div0` — намеренное деление на ноль (тест исключения).
-- `panic` — намеренный fault (`ud2`).
+- `div0` — намеренное деление на ноль (тест BSOD `EXCEPTION`).
+- `panic` — намеренный fault (`ud2`) (тест BSOD `EXCEPTION`).
+- `bsod <kind>` — показать тестовый BSOD выбранного варианта (`exception|panic|memory|storage|boot|network|gui|unknown`); `R`/`Enter` — перезагрузка, другая клавиша — halt.
 
 ## 4. Аппаратные драйверы и внутренние модули ядра
 
 ### Загрузка / низкоуровневая база
 - **Boot + Stage2:** чтение с дискеты BIOS INT 13h, A20, загрузка ядра по секторам, загрузка service record, выбор видеорежима (DISPI/VBE), переход в PM.
-- **Kernel core:** GDT/IDT, IRQ/PIC remap, PIT ~1000 Hz (`g_ticks`), обработчики исключений/IRQ, polling + IRQ rings для ввода.
+- **Kernel core:** GDT/IDT, IRQ/PIC remap, PIT ~1000 Hz (`g_ticks`), обработчики исключений/IRQ (исключения → BSOD с регистрами), реальный POST-экран, polling + IRQ rings для ввода.
 
 ### Память / экран / ввод
 - **Video/framebuffer:** VESA/Bochs DISPI linear framebuffer (24/32bpp режим в info, отрисовка через backbuffer), runtime-переключение режима `video_set_mode()` (DISPI).
@@ -212,7 +238,7 @@
 ### Файловая система NWFS
 - **NWFS v1 layout:** каталог LBA `600`, данные с LBA `601`, 16 слотов по 8 секторов (4096 байт/файл макс.).
 - **Каталоги:** `/sys`, `/home`, `/cache` (есть квоты/подсчёт по каталогам).
-- **Операции:** list/stat/save/load/delete, варианты `*_in(dir, ...)`, fsck, clone dry-run.
+- **Операции:** list/stat/save/load/delete, варианты `*_in(dir, ...)`, rename/move/copy, атомарная замена файла, безопасное удаление (очистка записи каталога с проверкой чтением, затем затирание слота данных нулями), усиленный read-only fsck, clone dry-run.
 - **Использование:** Notepad/Files/Terminal/Pre-GUI File Recovery.
 
 ### PCI / USB / HID

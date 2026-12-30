@@ -122,9 +122,9 @@ void desktop_loop(void) {
         int cx = g_sw / 2, cy = g_sh / 2;
         fill_screen(0x0A2540);
         fill_rect(0, g_sh - 60, g_sw, 2, 0x1D4ED8);
-        draw_floppy_icon(cx - 72, cy - 96, 2, 0x2E6FE8, 0xF2F6FC, 0xC0C8D8);
-        draw_text_t(cx - 56, cy + 56, "NWdisketteOS", 0xFFFFFF, 2);
-        draw_text_t(cx - 34, cy + 84, "1.2 Adaptive", 0x93C5FD, 1);
+        draw_floppy_icon(cx - 177, cy - 72, 2, 0x2E6FE8, 0xF2F6FC, 0xC0C8D8);
+        draw_text_t(cx - 15, cy - 34, "NWdisketteOS", 0xFFFFFF, 2);
+        draw_text_t(cx - 15, cy - 2, "1.2 Adaptive", 0x93C5FD, 1);
         swap_buffers();
         wait_ms(350);
     }
@@ -338,32 +338,6 @@ void desktop_loop(void) {
     }
 }
 
-/* Jingle Bells opening phrase via PC Speaker (E E E | E E E | E G C D E). */
-static void play_jingle_bells(void)
-{
-    static const uint16_t freqs[] = {
-        659, 659, 659, 0,
-        659, 659, 659, 0,
-        659, 784, 523, 587, 659, 0
-    };
-    static const uint16_t durs[] = {
-        110, 110, 110, 50,
-        110, 110, 110, 50,
-        110, 110, 110, 110, 180, 60
-    };
-    int i;
-    for (i = 0; i < (int)(sizeof(freqs) / sizeof(freqs[0])); i++) {
-        if (freqs[i] == 0) {
-            speaker_off();
-            sleep_ms(durs[i]);
-        } else {
-            speaker_beep(freqs[i], durs[i]);
-            sleep_ms(20);
-        }
-    }
-    speaker_off();
-}
-
 void boot_nwdisketteos(void) {
     if (g_safe_mode) {
         video_set_mode(800, 600);
@@ -376,6 +350,6 @@ void boot_nwdisketteos(void) {
     }
     boot_step1_scan();
     boot_step2_logs();
-    if (g_speaker_on) play_jingle_bells();
+    if (g_speaker_on) speaker_play_boot_melody();
     desktop_loop();
 }

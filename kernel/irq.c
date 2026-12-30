@@ -4,6 +4,7 @@
 #include "nw_io.h"
 #include "nw_lib.h"
 #include "task.h"
+#include "nw_bsod.h"
 
 /* -------------------------------------------------------------------------- */
 /* Interrupt controller, PIT timebase, CMOS RTC                               */
@@ -137,9 +138,24 @@ int mouse_ring_pop(uint8_t *b) {
 }
 
 void isr_exception_handler(isr_frame_t *f) {
-    (void)f;
-    __asm__ __volatile__("cli");
-    for(;;) __asm__ __volatile__("hlt");
+    bsod_regs_t r;
+    uint32_t cr2 = 0;
+    __asm__ __volatile__("movl %%cr2, %0" : "=r"(cr2));
+    r.vector = f->vec;
+    r.err = f->err;
+    r.eip = f->eip;
+    r.cs = f->cs;
+    r.eflags = f->eflags;
+    r.eax = f->eax;
+    r.ebx = f->ebx;
+    r.ecx = f->ecx;
+    r.edx = f->edx;
+    r.esi = f->esi;
+    r.edi = f->edi;
+    r.ebp = f->ebp;
+    r.esp = f->esp_dummy;
+    r.cr2 = cr2;
+    bsod_exception(f->vec, f->err, &r);
 }
 
 /* Called from the assembly stubs with interrupts disabled. */

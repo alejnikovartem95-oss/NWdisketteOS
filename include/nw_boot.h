@@ -13,6 +13,9 @@ void screen_file_recovery(void);
 void screen_install_hdd(void);
 void boot_step1_scan(void);
 void boot_step2_logs(void);
+void post_screen_show(int safe_mode);
+void preboot_scan_screen(void);
+void boot_post_screen(void);
 void boot_nwdisketteos(void);
 
 void flush_logical_rect(int x, int y, int w, int h);

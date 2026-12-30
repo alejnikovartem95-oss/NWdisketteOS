@@ -24,4 +24,12 @@ void ps2_kbd_poll(void);
 /* Discard pending AUX bytes (status bit 0x20) from the i8042 output buffer. */
 void ps2_drain_aux(void);
 
+/* POST diagnostic: send keyboard echo (0xEE) and verify the same byte comes
+ * back. Returns 1 on success, 0 if the controller/keyboard did not answer. */
+int ps2_post_test(void);
+
+/* Request a system reset through the i8042 controller. Never returns. */
+__attribute__((noreturn))
+void ps2_system_reset(void);
+
 #endif
