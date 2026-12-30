@@ -74,6 +74,7 @@ void fill_row(uint8_t *p, int count, uint32_t c) {
 static void fill_rect_raw(int x, int y, int w, int h, uint32_t color) {
     int x2 = x + w, y2 = y + h;
     uint8_t *row;
+    if (w <= 0 || h <= 0) return;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x2 > g_fb_w) x2 = g_fb_w;
@@ -86,12 +87,34 @@ static void fill_rect_raw(int x, int y, int w, int h, uint32_t color) {
     }
 }
 
-/* Logical rectangle fill: all UI code uses logical coordinates. */
-void fill_rect(int x, int y, int w, int h, uint32_t color) {
-    fill_rect_raw(x * g_scale, y * g_scale, w * g_scale, h * g_scale, color);
+/* Physical rectangle fill clipped to the active dirty-rectangle region. */
+void fill_rect_px(int x, int y, int w, int h, uint32_t color) {
+    int i, n;
+    if (w <= 0 || h <= 0) return;
+    if (!clip_active()) {
+        fill_rect_raw(x, y, w, h, color);
+        return;
+    }
+    n = clip_rect_count();
+    for (i = 0; i < n; i++) {
+        int cx, cy, cw, ch, x0, y0, x1, y1;
+        clip_rect_get(i, &cx, &cy, &cw, &ch);
+        x0 = x > cx ? x : cx;
+        y0 = y > cy ? y : cy;
+        x1 = x + w < cx + cw ? x + w : cx + cw;
+        y1 = y + h < cy + ch ? y + h : cy + ch;
+        if (x0 < x1 && y0 < y1)
+            fill_rect_raw(x0, y0, x1 - x0, y1 - y0, color);
+    }
 }
 
-void fill_screen(uint32_t color) { fill_rect_raw(0, 0, g_fb_w, g_fb_h, color); }
+/* Logical rectangle fill: all UI code uses logical coordinates. */
+void fill_rect(int x, int y, int w, int h, uint32_t color) {
+    int s = g_scale > 0 ? g_scale : 1;
+    fill_rect_px(x * s, y * s, w * s, h * s, color);
+}
+
+void fill_screen(uint32_t color) { fill_rect_px(0, 0, g_fb_w, g_fb_h, color); }
 
 void draw_rect(int x, int y, int w, int h, uint32_t color) {
     if (w <= 0 || h <= 0) return;
@@ -124,6 +147,8 @@ void draw_char_ex(int x, int y, char ch, uint32_t fg, uint32_t bg, int scale, in
     int px0 = x * g_scale, py0 = y * g_scale;
     int row, col;
     if (c < 32 || c == 127) c = '?';
+    if (clip_active() && !clip_intersects_px(px0, py0, 8 * pxscale, 8 * pxscale))
+        return;
     glyph = FONT8X8[c];
     for (row = 0; row < 8; row++) {
         uint8_t bits = glyph[row];
@@ -137,6 +162,7 @@ void draw_char_ex(int x, int y, char ch, uint32_t fg, uint32_t bg, int scale, in
             if (pxscale == 1) {
                 uint8_t *p;
                 if ((unsigned)px >= (unsigned)g_fb_w || (unsigned)py >= (unsigned)g_fb_h) continue;
+                if (!clip_contains_px(px, py)) continue;
                 p = bb + py * stride + px * 3;
                 p[0] = p0; p[1] = p1; p[2] = p2;
             } else {
@@ -148,6 +174,7 @@ void draw_char_ex(int x, int y, char ch, uint32_t fg, uint32_t bg, int scale, in
                         int xx = px + sx;
                         uint8_t *p;
                         if ((unsigned)xx >= (unsigned)g_fb_w) continue;
+                        if (!clip_contains_px(xx, yy)) continue;
                         p = bb + yy * stride + xx * 3;
                         p[0] = p0; p[1] = p1; p[2] = p2;
                     }
@@ -229,37 +256,83 @@ void draw_floppy_icon(int x, int y, int scale, uint32_t body, uint32_t label, ui
     draw_rect(x, y, w, h, 0x222222);
 }
 
+/* Dirty-rectangle invalidation helpers for the window manager. */
+void wm_invalidate_window(const Window *w) {
+    if (!w || !w->used) return;
+    dirty_add_logical(w->x, w->y, w->w + 6, w->h + 6);
+}
+
+void wm_invalidate_window_title(const Window *w) {
+    if (!w || !w->used) return;
+    dirty_add_logical(w->x, w->y, w->w + 6, TITLE_H + 6);
+}
+
+void wm_invalidate_taskbar(void) {
+    dirty_add_logical(0, g_sh - 36, g_sw, 36);
+}
+
+void wm_invalidate_start_menu(void) {
+    dirty_add_logical(start_menu_x(), start_menu_y(),
+                      start_menu_w() + 6, start_menu_h() + 6);
+}
+
+void wm_invalidate_ctx_menu(void) {
+    dirty_add_logical(g_ctx_x, g_ctx_y, 186, ctx_menu_h() + 6);
+}
+
 int win_find_by_type(int type) {
     int i;
     for (i = 0; i < g_win_count; i++) if (g_windows[i].used && g_windows[i].type == type) return i;
     return -1;
 }
 void win_refocus_top(void) {
-    int i;
+    int i, old = g_focus;
     if (g_focus >= 0 && g_focus < g_win_count && g_windows[g_focus].used && !g_windows[g_focus].minimized) return;
     g_focus = -1;
     for (i = g_win_count - 1; i >= 0; i--)
-        if (g_windows[i].used && !g_windows[i].minimized) { g_focus = i; return; }
+        if (g_windows[i].used && !g_windows[i].minimized) { g_focus = i; break; }
+    if (old >= 0 && old < g_win_count) wm_invalidate_window(&g_windows[old]);
+    if (g_focus >= 0 && g_focus < g_win_count) wm_invalidate_window(&g_windows[g_focus]);
+    wm_invalidate_taskbar();
 }
 void win_focus(int idx) {
-    Window tmp;
+    Window tmp, old_top;
     if (idx < 0 || idx >= g_win_count) return;
+    if (g_focus >= 0 && g_focus < g_win_count && g_focus != idx)
+        wm_invalidate_window(&g_windows[g_focus]);
+    old_top = g_windows[g_win_count - 1];
+    wm_invalidate_window(&old_top);
     g_windows[idx].minimized = 0;
-    if (idx == g_win_count - 1) { g_focus = idx; return; }
+    if (idx == g_win_count - 1) {
+        g_focus = idx;
+        wm_invalidate_window(&g_windows[idx]);
+        wm_invalidate_taskbar();
+        return;
+    }
     tmp = g_windows[idx];
     for (; idx < g_win_count - 1; idx++) g_windows[idx] = g_windows[idx + 1];
     g_windows[g_win_count - 1] = tmp;
     g_focus = g_win_count - 1;
+    wm_invalidate_window(&g_windows[g_focus]);
+    wm_invalidate_taskbar();
     g_hover_close = g_hover_min = g_hover_max = -1;
 }
 void win_close(int idx) {
     int i;
+    Window closed;
     if (idx < 0 || idx >= g_win_count) return;
+    closed = g_windows[idx];
+    wm_invalidate_window(&closed);
+    if (g_focus >= 0 && g_focus < g_win_count && g_focus != idx)
+        wm_invalidate_window(&g_windows[g_focus]);
     for (i = idx; i < g_win_count - 1; i++) g_windows[i] = g_windows[i + 1];
     g_windows[g_win_count - 1].used = 0;
     g_win_count--;
     g_focus = g_win_count - 1;
     win_refocus_top();
+    if (g_focus >= 0 && g_focus < g_win_count)
+        wm_invalidate_window(&g_windows[g_focus]);
+    wm_invalidate_taskbar();
     g_drag = 0;
     g_hover_close = g_hover_min = g_hover_max = -1;
 }
@@ -275,6 +348,7 @@ void win_clamp(Window *w) {
     if (w->y > top - 28) w->y = top - 28;
 }
 void win_toggle_max(Window *w) {
+    Window old = *w;
     if (!w->maximized) {
         w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h;
         w->x = 0; w->y = 0; w->w = g_sw; w->h = g_sh - 36;
@@ -284,12 +358,21 @@ void win_toggle_max(Window *w) {
         w->maximized = 0;
         win_clamp(w);
     }
+    wm_invalidate_window(&old);
+    wm_invalidate_window(w);
     g_drag = 0;
 }
 int win_create(int type) {
     int idx, dw = 440, dh = 300, top = g_sh - 36, n;
+    int old_focus, have_old_focus = 0;
+    Window old_focus_win;
     Window *w;
     if (g_win_count >= MAX_WINDOWS) win_close(0);
+    old_focus = g_focus;
+    if (old_focus >= 0 && old_focus < g_win_count) {
+        old_focus_win = g_windows[old_focus];
+        have_old_focus = 1;
+    }
     idx = g_win_count++;
     w = &g_windows[idx];
     memset(w, 0, sizeof(Window));
@@ -320,6 +403,9 @@ int win_create(int type) {
     if (w->y + dh > top - 2) w->y = top - dh - 2;
     w->w = dw; w->h = dh;
     g_focus = idx;
+    if (have_old_focus) wm_invalidate_window(&old_focus_win);
+    wm_invalidate_window(w);
+    wm_invalidate_taskbar();
     g_hover_close = g_hover_min = g_hover_max = -1;
     return idx;
 }
@@ -703,10 +789,13 @@ void handle_mouse_click(int mx, int my, int dbl) {
     if (g_ctx_open) {
         int item = ctx_item_at(mx, my);
         if (item >= 0) {
+            wm_invalidate_ctx_menu();
+            if (item == 3) dirty_add_full(); /* screensaver repainted the whole screen */
             handle_ctx_item(item);
             return;
         }
         if (item == -2) return; /* padding inside menu: swallow click */
+        wm_invalidate_ctx_menu();
         g_ctx_open = 0;
         g_ctx_hover = -1;
         /* fall through to normal hit-testing */
@@ -715,6 +804,8 @@ void handle_mouse_click(int mx, int my, int dbl) {
     /* Start menu open */
     if (g_start_open) {
         int item = start_item_at(mx, my);
+        wm_invalidate_start_menu();
+        wm_invalidate_taskbar();
         wm_left_press_consume();
         if (item >= 0) {
             wm_start_activate(item);
@@ -733,6 +824,8 @@ void handle_mouse_click(int mx, int my, int dbl) {
     /* Start button */
     if (point_in_rect(mx, my, 8, g_sh - 30, 54, 24)) {
         wm_left_press_consume();
+        wm_invalidate_start_menu();
+        wm_invalidate_taskbar();
         g_start_open = !g_start_open;
         g_start_hover = -1;
         g_ctx_open = 0;
@@ -742,12 +835,16 @@ void handle_mouse_click(int mx, int my, int dbl) {
     /* Taskbar tray */
     {
         int tray = taskbar_tray_hit(mx, my);
+        if (tray >= 0) wm_invalidate_taskbar();
         if (tray == 0) { wm_left_press_consume(); open_app(APP_MONITOR); return; }
         if (tray == 1) { wm_left_press_consume(); open_app(APP_FILES); return; }
         if (tray == 2) {
+            int si;
             wm_left_press_consume();
             g_kbd_layout = !g_kbd_layout;
             k_strcpy(g_settings_msg, g_kbd_layout ? "\203\256\342\256\242\256" : "Ready");
+            si = win_find_by_type(APP_SETTINGS);
+            if (si >= 0) wm_invalidate_window(&g_windows[si]);
             return;
         }
         if (tray == 3) { wm_left_press_consume(); open_app(APP_CLOCK); return; }
@@ -755,6 +852,7 @@ void handle_mouse_click(int mx, int my, int dbl) {
 
     /* Taskbar window buttons */
     if (my >= g_sh - 36) {
+        wm_invalidate_taskbar();
         for (i = 0; i < g_win_count; i++) {
             int bx, bw;
             if (!g_windows[i].used) continue;
@@ -779,6 +877,8 @@ void handle_mouse_click(int mx, int my, int dbl) {
     top = window_top_at(mx, my);
     if (top >= 0) {
         Window *w;
+        Window clicked = g_windows[top];
+        wm_invalidate_window(&clicked);
         wm_left_press_consume();
         win_focus(top);
         if (g_focus < 0 || g_focus >= g_win_count) return;

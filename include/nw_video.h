@@ -43,6 +43,26 @@ void draw_floppy_icon(int x, int y, int scale, uint32_t body, uint32_t label, ui
 void blit_rect_fb(int x, int y, int w, int h);
 void swap_buffers(void);
 
+/* Dirty-rectangle tracking and clipped rendering. */
+void dirty_clear(void);
+void dirty_add_px(int x, int y, int w, int h);
+void dirty_add_logical(int x, int y, int w, int h);
+void dirty_add_full(void);
+int  dirty_is_empty(void);
+int  dirty_is_full(void);
+int  dirty_intersects_px(int x, int y, int w, int h);
+void dirty_begin_clip(void);
+void dirty_end_clip(void);
+void dirty_blit(void);
+
+int  clip_active(void);
+int  clip_rect_count(void);
+void clip_rect_get(int i, int *x, int *y, int *w, int *h);
+int  clip_intersects_px(int x, int y, int w, int h);
+int  clip_intersects_logical(int x, int y, int w, int h);
+int  clip_contains_px(int x, int y);
+void fill_rect_px(int x, int y, int w, int h, uint32_t color);
+
 void cursor_forget(void);
 void cursor_draw(void);
 void cursor_restore(void);

@@ -54,6 +54,14 @@ uint32_t app_accent(int type);
 void draw_bevel_edge(int x, int y, int w, int h, uint32_t light, uint32_t dark);
 void desktop_draw_scene(void);
 void draw_window_frame(const Window *w, int idx);
+
+/* Dirty-rectangle invalidation helpers */
+void wm_invalidate_window(const Window *w);
+void wm_invalidate_window_title(const Window *w);
+void wm_invalidate_taskbar(void);
+void wm_invalidate_start_menu(void);
+void wm_invalidate_ctx_menu(void);
+void desktop_invalidate_icon(int idx);
 void handle_mouse_click(int mx, int my, int dbl);
 void handle_right_click(int mx, int my);
 int  handle_key_event(int key, char ch);
@@ -75,6 +83,7 @@ void login_draw_and_handle(void);
 
 void desktop_draw_wallpaper(void);
 void desktop_snow_tick(void);
+void desktop_snow_prepare_scene(void);
 void desktop_snow_draw_all(void);
 void desktop_snow_redraw(void);
 void desktop_draw_icons(void);

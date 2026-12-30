@@ -116,6 +116,7 @@ void desktop_loop(void) {
     term_clear();
     term_cursor_on = 1;
     cursor_forget();
+    dirty_clear();
 
     /* boot splash */
     {
@@ -155,6 +156,9 @@ void desktop_loop(void) {
     g_last_input_tick = ms_now();
     config_load();
     last_layout = g_kbd_layout;
+    dirty_clear();
+    dirty_add_full();
+    scene_dirty = 1;
 
     for (;;) {
         int mx, my, mb, left_press, right_press, top, nh, btn, key, dbl = 0;
@@ -164,7 +168,11 @@ void desktop_loop(void) {
 
         input_poll();
         if (g_kbd_layout != last_layout) {
+            int si;
             last_layout = g_kbd_layout;
+            wm_invalidate_taskbar();
+            si = win_find_by_type(APP_SETTINGS);
+            if (si >= 0) wm_invalidate_window(&g_windows[si]);
             scene_dirty = 1;
         }
         if (g_mode_changed) {
@@ -172,6 +180,7 @@ void desktop_loop(void) {
             g_mode_changed = 0;
             g_hover_icon = -1;
             g_hover_close = g_hover_min = g_hover_max = -1;
+            dirty_add_full();
             scene_dirty = 1;
         }
         now = ms_now();
@@ -185,6 +194,7 @@ void desktop_loop(void) {
         }
         if (g_ss_timeout > 0 && (uint32_t)(now - g_last_input_tick) >= (uint32_t)g_ss_timeout*1000u) {
             screensaver_run();
+            dirty_add_full();
             scene_dirty = 1; cursor_forget(); omx = -1; omy = -1; g_last_input_tick = ms_now();
             continue;
         }
@@ -192,7 +202,12 @@ void desktop_loop(void) {
         /* hover highlights */
         top = window_top_at(mx, my);
         nh = (!g_start_open && top < 0 && my < g_sh - 36) ? desktop_icon_hit(mx, my) : -1;
-        if (nh != g_hover_icon) { g_hover_icon = nh; scene_dirty = 1; }
+        if (nh != g_hover_icon) {
+            if (g_hover_icon >= 0) desktop_invalidate_icon(g_hover_icon);
+            if (nh >= 0) desktop_invalidate_icon(nh);
+            g_hover_icon = nh;
+            scene_dirty = 1;
+        }
         {
             int nc = -1, nm = -1, nx = -1;
             if (!g_start_open && top >= 0) {
@@ -202,6 +217,15 @@ void desktop_loop(void) {
                 else if (btn == 3) nx = top;
             }
             if (nc != g_hover_close || nm != g_hover_max || nx != g_hover_min) {
+                if (g_hover_close >= 0 && g_hover_close < g_win_count)
+                    wm_invalidate_window_title(&g_windows[g_hover_close]);
+                if (g_hover_max >= 0 && g_hover_max < g_win_count)
+                    wm_invalidate_window_title(&g_windows[g_hover_max]);
+                if (g_hover_min >= 0 && g_hover_min < g_win_count)
+                    wm_invalidate_window_title(&g_windows[g_hover_min]);
+                if (nc >= 0) wm_invalidate_window_title(&g_windows[nc]);
+                if (nm >= 0) wm_invalidate_window_title(&g_windows[nm]);
+                if (nx >= 0) wm_invalidate_window_title(&g_windows[nx]);
                 g_hover_close = nc; g_hover_max = nm; g_hover_min = nx;
                 scene_dirty = 1;
             }
@@ -209,12 +233,20 @@ void desktop_loop(void) {
         {
             int sh = g_start_open ? start_item_at(mx, my) : -1;
             if (sh < 0) sh = -1;
-            if (sh != g_start_hover) { g_start_hover = sh; scene_dirty = 1; }
+            if (sh != g_start_hover) {
+                if (g_start_open) wm_invalidate_start_menu();
+                g_start_hover = sh;
+                scene_dirty = 1;
+            }
         }
         {
             int ch = g_ctx_open ? ctx_item_at(mx, my) : -1;
             if (ch < 0) ch = -1;
-            if (ch != g_ctx_hover) { g_ctx_hover = ch; scene_dirty = 1; }
+            if (ch != g_ctx_hover) {
+                if (g_ctx_open) wm_invalidate_ctx_menu();
+                g_ctx_hover = ch;
+                scene_dirty = 1;
+            }
         }
 
         /* drag or click */
@@ -228,7 +260,12 @@ void desktop_loop(void) {
                         if (nx > g_sw - 48) nx = g_sw - 48;
                         if (ny < 0) ny = 0;
                         if (ny > g_sh - 60) ny = g_sh - 60;
-                        if (nx != dw->x || ny != dw->y) { dw->x = nx; dw->y = ny; scene_dirty = 1; }
+                        if (nx != dw->x || ny != dw->y) {
+                            wm_invalidate_window(dw);
+                            dw->x = nx; dw->y = ny;
+                            wm_invalidate_window(dw);
+                            scene_dirty = 1;
+                        }
                     }
                 }
             } else {
@@ -236,21 +273,55 @@ void desktop_loop(void) {
             }
         } else {
             if (left_press) {
+                int old_start = g_start_open;
+                int old_ctx = g_ctx_open, old_cx = g_ctx_x, old_cy = g_ctx_y;
+                int old_top = top;
+                Window old_top_win;
+                int have_old_top = 0;
+                if (old_top >= 0 && old_top < g_win_count) {
+                    old_top_win = g_windows[old_top];
+                    have_old_top = 1;
+                }
                 if (g_last_click_ms && (uint32_t)(now - g_last_click_ms) < 400u &&
                     mx >= g_last_click_x - 4 && mx <= g_last_click_x + 4 &&
                     my >= g_last_click_y - 4 && my <= g_last_click_y + 4) dbl = 1;
                 g_last_click_ms = now;
                 g_last_click_x = mx; g_last_click_y = my;
                 handle_mouse_click(mx, my, dbl);
+                if (have_old_top) wm_invalidate_window(&old_top_win);
+                if (old_start || g_start_open) {
+                    wm_invalidate_start_menu();
+                    wm_invalidate_taskbar();
+                }
+                if (old_ctx) dirty_add_logical(old_cx, old_cy, 186, ctx_menu_h() + 6);
+                if (g_ctx_open) wm_invalidate_ctx_menu();
+                if (my >= g_sh - 36) wm_invalidate_taskbar();
                 scene_dirty = 1;
             } else if ((mb & 1) && g_focus >= 0 && g_focus < g_win_count && g_windows[g_focus].type == APP_PAINT) {
                 handle_paint_click(&g_windows[g_focus], mx, my, 1);
+                wm_invalidate_window(&g_windows[g_focus]);
                 scene_dirty = 1;
             } else {
                 paint_stroke_end();
             }
             if (right_press) {
+                int old_start = g_start_open;
+                int old_ctx = g_ctx_open, old_cx = g_ctx_x, old_cy = g_ctx_y;
+                int rtop = top;
+                Window rtop_win;
+                int have_rtop = 0;
+                if (rtop >= 0 && rtop < g_win_count) {
+                    rtop_win = g_windows[rtop];
+                    have_rtop = 1;
+                }
                 handle_right_click(mx, my);
+                if (have_rtop) wm_invalidate_window(&rtop_win);
+                if (old_start) {
+                    wm_invalidate_start_menu();
+                    wm_invalidate_taskbar();
+                }
+                if (old_ctx) dirty_add_logical(old_cx, old_cy, 186, ctx_menu_h() + 6);
+                if (g_ctx_open) wm_invalidate_ctx_menu();
                 scene_dirty = 1;
             }
         }
@@ -260,9 +331,12 @@ void desktop_loop(void) {
         while (keyq_pop(&key, &ch)) {
             if (key == KEY_ESC && !g_drag) {
                 if (g_start_open) {
+                    wm_invalidate_start_menu();
+                    wm_invalidate_taskbar();
                     g_start_open = 0; g_start_hover = -1; scene_dirty = 1;
                 } else if (g_focus >= 0 && g_focus < g_win_count &&
                            g_windows[g_focus].type == APP_NWFS && nwfs_explorer_esc()) {
+                    wm_invalidate_window(&g_windows[g_focus]);
                     scene_dirty = 1;
                 } else if (g_focus >= 0 && g_focus < g_win_count) {
                     win_close(g_focus);
@@ -273,6 +347,8 @@ void desktop_loop(void) {
                     return;
                 }
             } else if (handle_key_event(key, ch)) {
+                if (g_focus >= 0 && g_focus < g_win_count)
+                    wm_invalidate_window(&g_windows[g_focus]);
                 scene_dirty = 1;
             }
         }
@@ -281,45 +357,68 @@ void desktop_loop(void) {
             g_mode_changed = 0;
             g_hover_icon = -1;
             g_hover_close = g_hover_min = g_hover_max = -1;
+            dirty_add_full();
             scene_dirty = 1;
         }
         if (g_exit_to_menu) { cursor_forget(); return; }
 
         /* timers */
-        if ((uint32_t)(now - last_snow_ms) >= 50u) {
-            last_snow_ms = now;
-            desktop_snow_tick();
-            snow_anim = 1;
+        if (clock_update(0)) {
+            int ci = win_find_by_type(APP_CLOCK);
+            wm_invalidate_taskbar();
+            if (ci >= 0) wm_invalidate_window(&g_windows[ci]);
+            scene_dirty = 1;
         }
-        if (clock_update(0)) scene_dirty = 1;
         if (win_find_by_type(APP_MONITOR) >= 0 && (uint32_t)(now - last_monitor_ms) >= 250u) {
             int mi = win_find_by_type(APP_MONITOR);
             last_monitor_ms = now;
-            if (mi >= 0 && !g_windows[mi].minimized) scene_dirty = 1;
+            if (mi >= 0 && !g_windows[mi].minimized) {
+                wm_invalidate_window(&g_windows[mi]);
+                scene_dirty = 1;
+            }
         }
         if (g_focus >= 0 && g_focus < g_win_count && g_windows[g_focus].type == APP_TERMINAL) {
             if ((uint32_t)(now - term_blink_ms) >= 530u) {
                 term_blink_ms = now;
                 term_cursor_on = !term_cursor_on;
+                wm_invalidate_window(&g_windows[g_focus]);
                 scene_dirty = 1;
             }
         }
         if (g_focus != last_focus) {
+            int oldf = last_focus;
             last_focus = g_focus;
+            if (oldf >= 0 && oldf < g_win_count)
+                wm_invalidate_window(&g_windows[oldf]);
+            wm_invalidate_taskbar();
+            if (g_focus >= 0 && g_focus < g_win_count)
+                wm_invalidate_window(&g_windows[g_focus]);
             term_cursor_on = 1;
             term_blink_ms = now;
             if (g_focus >= 0 && g_focus < g_win_count && g_windows[g_focus].type == APP_NWFS)
                 nwfs_explorer_refresh();
             scene_dirty = 1;
         }
+        if ((uint32_t)(now - last_snow_ms) >= 50u) {
+            last_snow_ms = now;
+            if (!scene_dirty) {
+                desktop_snow_tick();
+                snow_anim = 1;
+            }
+        }
 
         if (scene_dirty) {
-            cursor_forget();
-            desktop_draw_scene();
-            swap_buffers();
-            cursor_draw();
+            if (!dirty_is_empty()) {
+                cursor_restore();
+                desktop_snow_prepare_scene();
+                dirty_begin_clip();
+                desktop_draw_scene();
+                dirty_end_clip();
+                dirty_blit();
+                cursor_draw();
+                snow_anim = 0;
+            }
             scene_dirty = 0;
-            snow_anim = 0;
         } else if (snow_anim) {
             cursor_restore();
             desktop_snow_redraw(); /* blits only changed flake rects to framebuffer */

@@ -17,6 +17,177 @@ typedef uint32_t u32u __attribute__((aligned(1)));
 
 uint8_t *bb_ptr(void) { return (uint8_t *)(uintptr_t)BB_ADDR; }
 
+/* -------------------------------------------------------------------------- */
+/* Dirty rectangles and render clipping                                       */
+/* -------------------------------------------------------------------------- */
+
+#define DIRTY_MAX 16
+
+typedef struct {
+    int x, y, w, h;
+} DirtyRect;
+
+static DirtyRect g_dirty_rects[DIRTY_MAX];
+static int g_dirty_count = 0;
+static int g_dirty_full = 0;
+static DirtyRect g_clip_rects[DIRTY_MAX];
+static int g_clip_count = 0;
+static int g_clip_on = 0;
+
+static int rect_intersects(int ax, int ay, int aw, int ah,
+                           int bx, int by, int bw, int bh) {
+    return ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+}
+
+static int rect_touch(int ax, int ay, int aw, int ah,
+                      int bx, int by, int bw, int bh) {
+    return ax <= bx + bw && bx <= ax + aw &&
+           ay <= by + bh && by <= ay + ah;
+}
+
+void dirty_clear(void) {
+    g_dirty_count = 0;
+    g_dirty_full = 0;
+    g_clip_count = 0;
+    g_clip_on = 0;
+}
+
+void dirty_add_px(int x, int y, int w, int h) {
+    int x2, y2, i;
+    DirtyRect r;
+    if (w <= 0 || h <= 0) return;
+    if (g_dirty_full) return;
+    x2 = x + w;
+    y2 = y + h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x2 > g_fb_w) x2 = g_fb_w;
+    if (y2 > g_fb_h) y2 = g_fb_h;
+    if (x >= x2 || y >= y2) return;
+    r.x = x; r.y = y; r.w = x2 - x; r.h = y2 - y;
+    /* Nearly full-screen changes are cheaper as a full frame redraw. */
+    if ((int64_t)r.w * r.h >= (int64_t)g_fb_w * g_fb_h * 3 / 4) {
+        g_dirty_full = 1;
+        g_dirty_count = 0;
+        return;
+    }
+    /* Merge touching/overlapping rects into their bounding box. */
+    for (i = 0; i < g_dirty_count; ) {
+        DirtyRect *d = &g_dirty_rects[i];
+        if (rect_touch(d->x, d->y, d->w, d->h, r.x, r.y, r.w, r.h)) {
+            int nx0 = d->x < r.x ? d->x : r.x;
+            int ny0 = d->y < r.y ? d->y : r.y;
+            int nx1 = d->x + d->w > r.x + r.w ? d->x + d->w : r.x + r.w;
+            int ny1 = d->y + d->h > r.y + r.h ? d->y + d->h : r.y + r.h;
+            r.x = nx0; r.y = ny0; r.w = nx1 - nx0; r.h = ny1 - ny0;
+            g_dirty_rects[i] = g_dirty_rects[--g_dirty_count];
+            i = 0;
+            continue;
+        }
+        i++;
+    }
+    if (g_dirty_count >= DIRTY_MAX) {
+        g_dirty_full = 1;
+        g_dirty_count = 0;
+        return;
+    }
+    g_dirty_rects[g_dirty_count++] = r;
+}
+
+void dirty_add_logical(int x, int y, int w, int h) {
+    int s = g_scale > 0 ? g_scale : 1;
+    dirty_add_px(x * s, y * s, w * s, h * s);
+}
+
+void dirty_add_full(void) {
+    g_dirty_full = 1;
+    g_dirty_count = 0;
+}
+
+int dirty_is_empty(void) {
+    return !g_dirty_full && g_dirty_count == 0;
+}
+
+int dirty_is_full(void) {
+    return g_dirty_full;
+}
+
+int dirty_intersects_px(int x, int y, int w, int h) {
+    int i;
+    if (g_dirty_full) return 1;
+    for (i = 0; i < g_dirty_count; i++) {
+        DirtyRect *r = &g_dirty_rects[i];
+        if (rect_intersects(x, y, w, h, r->x, r->y, r->w, r->h))
+            return 1;
+    }
+    return 0;
+}
+
+void dirty_begin_clip(void) {
+    int i;
+    if (g_dirty_full) {
+        g_clip_count = 0;
+        g_clip_on = 0;
+        return;
+    }
+    g_clip_count = g_dirty_count;
+    for (i = 0; i < g_clip_count; i++)
+        g_clip_rects[i] = g_dirty_rects[i];
+    g_clip_on = 1;
+}
+
+void dirty_end_clip(void) {
+    g_clip_on = 0;
+    g_clip_count = 0;
+}
+
+int clip_active(void) {
+    return g_clip_on;
+}
+
+int clip_rect_count(void) {
+    return g_clip_on ? g_clip_count : 0;
+}
+
+void clip_rect_get(int i, int *x, int *y, int *w, int *h) {
+    if (i < 0 || i >= g_clip_count) {
+        *x = *y = *w = *h = 0;
+        return;
+    }
+    *x = g_clip_rects[i].x;
+    *y = g_clip_rects[i].y;
+    *w = g_clip_rects[i].w;
+    *h = g_clip_rects[i].h;
+}
+
+int clip_intersects_px(int x, int y, int w, int h) {
+    int i;
+    if (!g_clip_on) return 1;
+    for (i = 0; i < g_clip_count; i++) {
+        DirtyRect *r = &g_clip_rects[i];
+        if (rect_intersects(x, y, w, h, r->x, r->y, r->w, r->h))
+            return 1;
+    }
+    return 0;
+}
+
+int clip_intersects_logical(int x, int y, int w, int h) {
+    int s = g_scale > 0 ? g_scale : 1;
+    return clip_intersects_px(x * s, y * s, w * s, h * s);
+}
+
+int clip_contains_px(int x, int y) {
+    int i;
+    if (!g_clip_on) return 1;
+    for (i = 0; i < g_clip_count; i++) {
+        DirtyRect *r = &g_clip_rects[i];
+        if (x >= r->x && x < r->x + r->w &&
+            y >= r->y && y < r->y + r->h)
+            return 1;
+    }
+    return 0;
+}
+
 static void ui_recalc_geometry(void) {
     int s, sx, sy;
     if (g_fb_w < 1) g_fb_w = 800;
@@ -96,6 +267,20 @@ void swap_buffers(void) {
     } else {
         blit_rect_fb(0, 0, g_fb_w, g_fb_h);
     }
+}
+
+void dirty_blit(void) {
+    int i;
+    if (g_dirty_full) {
+        swap_buffers();
+    } else {
+        for (i = 0; i < g_dirty_count; i++) {
+            DirtyRect *r = &g_dirty_rects[i];
+            blit_rect_fb(r->x, r->y, r->w, r->h);
+        }
+    }
+    g_dirty_count = 0;
+    g_dirty_full = 0;
 }
 
 /* -------------------------------------------------------------------------- */

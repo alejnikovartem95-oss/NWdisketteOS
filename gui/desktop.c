@@ -18,6 +18,13 @@ static void icon_rect(int i, int *x, int *y) {
     *y = ICON_YMARGIN + row * 86;
 }
 
+void desktop_invalidate_icon(int idx) {
+    int x, y;
+    if (idx < 0 || idx >= ICON_COUNT) return;
+    icon_rect(idx, &x, &y);
+    dirty_add_logical(x - 1, y - 1, ICON_W + 2, ICON_H + 2);
+}
+
 int desktop_icon_hit(int mx, int my) {
     int i, x, y;
     for (i = 0; i < ICON_COUNT; i++) {
@@ -55,6 +62,7 @@ void desktop_draw_icons(void) {
         int tx, ty, px, py;
         icon_rect(i, &tx, &ty);
         if (tx + ICON_W > g_sw) continue;
+        if (clip_active() && !clip_intersects_logical(tx, ty, ICON_W, ICON_H)) continue;
         fill_rect(tx, ty, ICON_W, ICON_H, 0x0F1B2E);
         draw_rect(tx, ty, ICON_W, ICON_H, 0x334A6E);
         fill_rect(tx + 1, ty + 1, ICON_W - 2, 1, 0xFFFFFF);
@@ -211,7 +219,6 @@ void desktop_draw_wallpaper(void) {
     int y;
     uint32_t r0, g0, b0, r1, g1, b1;
     uint32_t d = (uint32_t)(g_fb_h - 1);
-    uint8_t *row = bb_ptr();
     if (g_theme == 2) { r0 = 0x02; g0 = 0x08; b0 = 0x04; r1 = 0x00; g1 = 0x22; b1 = 0x10; }
     else if (g_theme == 1) { r0 = 0x2A; g0 = 0x6A; b0 = 0x3A; r1 = 0x6F; g1 = 0xB8; b1 = 0x5A; }
     else { r0 = 0x0B; g0 = 0x1B; b0 = 0x36; r1 = 0x13; g1 = 0x45; b1 = 0x66; }
@@ -220,8 +227,8 @@ void desktop_draw_wallpaper(void) {
         uint32_t r = r0 + (r1 - r0) * (uint32_t)y / d;
         uint32_t g = g0 + (g1 - g0) * (uint32_t)y / d;
         uint32_t b = b0 + (b1 - b0) * (uint32_t)y / d;
-        fill_row(row, g_fb_w, (r << 16) | (g << 8) | b);
-        row += (uint32_t)g_fb_w * 3u;
+        if (!clip_active() || clip_intersects_px(0, y, g_fb_w, 1))
+            fill_rect_px(0, y, g_fb_w, 1, (r << 16) | (g << 8) | b);
     }
 
     /* New Year wallpaper: string of lights, snow hills and a tree (snow is animated separately) */
@@ -466,6 +473,7 @@ static void dsnow_draw_one(int i, int sw, int h) {
     x += sway;
     if (x < 1 || x >= sw - 2) return;
     if (dsnow_blocked(x, y, sw, h)) return;
+    if (clip_active() && !clip_intersects_logical(x, y, 2, 2)) return;
     dsnow_save_rect(i, x, y);
     if (!dsnow_drawn[i]) return;
     c = (i % 3 == 0) ? 0xFFFFFFu : ((i % 3 == 1) ? 0xD7ECFFu : 0xA9D4FFu);
@@ -480,13 +488,44 @@ static void dsnow_render_all(void) {
     for (i = 0; i < DSNOW_N; i++) dsnow_draw_one(i, sw, h);
 }
 
+/* Expand the dirty region to cover whole snow flakes that intersect it, so a
+ * partial scene redraw never clips a 2x2 flake in half. */
+void desktop_snow_prepare_scene(void) {
+    int sw = g_sw > 0 ? g_sw : 800;
+    int h = g_sh > 0 ? g_sh : 600;
+    int i, changed;
+    dsnow_ensure_init(sw, h);
+    do {
+        changed = 0;
+        for (i = 0; i < DSNOW_N; i++) {
+            if (!dsnow_drawn[i]) continue;
+            if (dirty_intersects_px(dsnow_px[i], dsnow_py[i], dsnow_rw[i], dsnow_rh[i])) {
+                int x = dsnow_px[i], y = dsnow_py[i];
+                int w = dsnow_rw[i], hh = dsnow_rh[i];
+                dsnow_drawn[i] = 0;
+                dirty_add_px(x, y, w, hh);
+                changed = 1;
+            }
+        }
+    } while (changed);
+}
+
 /* Called after a full scene redraw: old saved pixels are already overwritten. */
 void desktop_snow_draw_all(void) {
     int sw = g_sw > 0 ? g_sw : 800;
     int h = g_sh > 0 ? g_sh : 600;
     int i;
     dsnow_ensure_init(sw, h);
-    for (i = 0; i < DSNOW_N; i++) dsnow_drawn[i] = 0;
+    if (clip_active()) {
+        /* Only flakes intersecting the dirty region were erased by the redraw. */
+        for (i = 0; i < DSNOW_N; i++) {
+            if (dsnow_drawn[i] &&
+                clip_intersects_px(dsnow_px[i], dsnow_py[i], dsnow_rw[i], dsnow_rh[i]))
+                dsnow_drawn[i] = 0;
+        }
+    } else {
+        for (i = 0; i < DSNOW_N; i++) dsnow_drawn[i] = 0;
+    }
     dsnow_render_all();
 }
 
@@ -533,13 +572,22 @@ void desktop_draw_scene(void) {
     desktop_draw_wallpaper();
     desktop_draw_icons();
     for (i = 0; i < g_win_count; i++) {
-        if (!g_windows[i].used || g_windows[i].minimized) continue;
-        draw_window_frame(&g_windows[i], i);
-        draw_window_contents(&g_windows[i]);
+        Window *w = &g_windows[i];
+        if (!w->used || w->minimized) continue;
+        if (clip_active() && !clip_intersects_logical(w->x, w->y, w->w + 5, w->h + 5))
+            continue;
+        draw_window_frame(w, i);
+        draw_window_contents(w);
     }
-    desktop_draw_taskbar();
-    if (g_start_open) desktop_draw_start_menu();
-    desktop_draw_ctx_menu();
+    if (!clip_active() || clip_intersects_logical(0, g_sh - 36, g_sw, 36))
+        desktop_draw_taskbar();
+    if (g_start_open &&
+        (!clip_active() || clip_intersects_logical(start_menu_x(), start_menu_y(),
+                                                    start_menu_w() + 5, start_menu_h() + 5)))
+        desktop_draw_start_menu();
+    if (g_ctx_open &&
+        (!clip_active() || clip_intersects_logical(g_ctx_x, g_ctx_y, 185, ctx_menu_h() + 5)))
+        desktop_draw_ctx_menu();
     /* Animated snow overlay goes last, clipped around icons/windows/menus. */
     desktop_snow_draw_all();
 }
