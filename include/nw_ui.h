@@ -29,6 +29,7 @@ extern int g_win_count;
 extern int g_focus;
 extern int g_theme;
 extern int g_start_open, g_start_hover;
+extern int g_tray_hover;
 extern int g_ctx_open, g_ctx_x, g_ctx_y, g_ctx_hover;
 extern int g_drag, g_drag_off_x, g_drag_off_y;
 extern int g_hover_icon, g_hover_close, g_hover_min, g_hover_max;

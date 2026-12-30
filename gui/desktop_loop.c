@@ -106,7 +106,7 @@ void desktop_loop(void) {
     g_prev_mouse_buttons = 0;
     g_hover_icon = -1;
     g_hover_close = g_hover_min = g_hover_max = -1;
-    g_start_open = 0; g_start_hover = -1;
+    g_start_open = 0; g_start_hover = -1; g_tray_hover = -1;
     g_ctx_open = 0; g_ctx_hover = -1;
     g_mode_changed = 0; g_exit_to_menu = 0;
     g_last_click_ms = 0; g_last_click_x = g_last_click_y = -100;
@@ -180,6 +180,7 @@ void desktop_loop(void) {
             g_mode_changed = 0;
             g_hover_icon = -1;
             g_hover_close = g_hover_min = g_hover_max = -1;
+            g_tray_hover = -1;
             dirty_add_full();
             scene_dirty = 1;
         }
@@ -236,6 +237,15 @@ void desktop_loop(void) {
             if (sh != g_start_hover) {
                 if (g_start_open) wm_invalidate_start_menu();
                 g_start_hover = sh;
+                scene_dirty = 1;
+            }
+        }
+        {
+            int th = g_start_open ? -1 : taskbar_tray_hit(mx, my);
+            if (th < 0) th = -1;
+            if (th != g_tray_hover) {
+                wm_invalidate_taskbar();
+                g_tray_hover = th;
                 scene_dirty = 1;
             }
         }
@@ -357,6 +367,7 @@ void desktop_loop(void) {
             g_mode_changed = 0;
             g_hover_icon = -1;
             g_hover_close = g_hover_min = g_hover_max = -1;
+            g_tray_hover = -1;
             dirty_add_full();
             scene_dirty = 1;
         }

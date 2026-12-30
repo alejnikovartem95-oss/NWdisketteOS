@@ -4,6 +4,7 @@
 #include "apps.h"
 #include "font.h"
 #include "drivers.h"
+#include "mem.h"
 #include "nw_irq.h"
 #include "nw_input.h"
 #include "nw_io.h"
@@ -26,6 +27,7 @@ int g_hover_min = -1;
 int g_hover_max = -1;
 int g_start_open = 0;
 int g_start_hover = -1;
+int g_tray_hover = -1;
 int g_ctx_open = 0, g_ctx_x = 0, g_ctx_y = 0, g_ctx_hover = -1;
 uint32_t g_last_input_tick = 0;
 uint8_t g_ss_mode = 0; /* 0 stars, 1 matrix */
@@ -259,16 +261,16 @@ void draw_floppy_icon(int x, int y, int scale, uint32_t body, uint32_t label, ui
 /* Dirty-rectangle invalidation helpers for the window manager. */
 void wm_invalidate_window(const Window *w) {
     if (!w || !w->used) return;
-    dirty_add_logical(w->x, w->y, w->w + 6, w->h + 6);
+    dirty_add_logical(w->x, w->y, w->w + 10, w->h + 10);
 }
 
 void wm_invalidate_window_title(const Window *w) {
     if (!w || !w->used) return;
-    dirty_add_logical(w->x, w->y, w->w + 6, TITLE_H + 6);
+    dirty_add_logical(w->x, w->y, w->w + 10, TITLE_H + 10);
 }
 
 void wm_invalidate_taskbar(void) {
-    dirty_add_logical(0, g_sh - 36, g_sw, 36);
+    dirty_add_logical(0, g_sh - 64, g_sw, 64);
 }
 
 void wm_invalidate_start_menu(void) {
@@ -502,33 +504,64 @@ static const char *win_display_title(const Window *w) {
     return w->title;
 }
 
+static uint32_t wm_lerp_color(uint32_t a, uint32_t b, int num, int den) {
+    int ar, ag, ab, br, bg, bb, r, g, bl;
+    if (den <= 0) den = 1;
+    ar = (int)((a >> 16) & 0xFFu); ag = (int)((a >> 8) & 0xFFu); ab = (int)(a & 0xFFu);
+    br = (int)((b >> 16) & 0xFFu); bg = (int)((b >> 8) & 0xFFu); bb = (int)(b & 0xFFu);
+    r  = ar + ((br - ar) * num) / den;
+    g  = ag + ((bg - ag) * num) / den;
+    bl = ab + ((bb - ab) * num) / den;
+    if (r < 0) r = 0; if (r > 255) r = 255;
+    if (g < 0) g = 0; if (g > 255) g = 255;
+    if (bl < 0) bl = 0; if (bl > 255) bl = 255;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
+}
+
 void draw_window_frame(const Window *w, int idx) {
     int focused = (idx == g_focus);
     uint32_t frame = focused ? (g_theme==2?0x1E4A2E:(g_theme==1?0x3A78D8:0xAEB8CA)) : (g_theme==2?0x16301E:(g_theme==1?0x7A96BE:0x9AA4B6));
-    uint32_t t0 = focused ? (g_theme==2?0x0A2A14:(g_theme==1?0x1C4E9A:0x1C4E9A)) : (g_theme==2?0x102418:0x6B778B);
-    uint32_t t1 = focused ? (g_theme==2?0x1E6A3A:(g_theme==1?0x5AA0F0:0x3F83D8)) : (g_theme==2?0x1A3A24:0x8A95A8);
+    uint32_t g0, g1, g2;
     uint32_t title_fg = focused ? (g_theme==2?0xB7FFCF:0xFFFFFF) : (g_theme==2?0x6FAE86:0xE5E7EB);
     uint32_t accent = app_accent(w->type);
     int xc, xm, xn, by, i, tw;
-    /* shadow + outer 3D frame */
-    fill_rect(w->x + 4, w->y + 4, w->w, w->h, 0x09111D);
+    if (focused) {
+        if (g_theme == 2) { g0 = 0x081E10; g1 = 0x154A27; g2 = 0x216B3D; }
+        else if (g_theme == 1) { g0 = 0x123F86; g1 = 0x2F70D2; g2 = 0x6AA9F5; }
+        else { g0 = 0x143A78; g1 = 0x2B66C4; g2 = 0x5B9CEC; }
+    } else {
+        if (g_theme == 2) { g0 = 0x102418; g1 = 0x16301F; g2 = 0x1B3B26; }
+        else if (g_theme == 1) { g0 = 0x5276AC; g1 = 0x6C8CBE; g2 = 0x8CA7CF; }
+        else { g0 = 0x5C687C; g1 = 0x748095; g2 = 0x8A95A8; }
+    }
+    /* soft layered shadow (stronger for the active window) */
+    if (focused) {
+        fill_rect(w->x + 6, w->y + 7, w->w, w->h, 0x04070C);
+        fill_rect(w->x + 4, w->y + 5, w->w, w->h, 0x070C14);
+        fill_rect(w->x + 2, w->y + 3, w->w, w->h, 0x0B1320);
+    } else {
+        fill_rect(w->x + 4, w->y + 5, w->w, w->h, 0x0A0F17);
+        fill_rect(w->x + 2, w->y + 3, w->w, w->h, 0x0E1622);
+    }
     fill_rect(w->x, w->y, w->w, w->h, frame);
     draw_bevel_edge(w->x, w->y, w->w, w->h, 0xF3F6FB, 0x5A6578);
     draw_rect(w->x + 2, w->y + 2, w->w - 4, w->h - 4, 0x7A869A);
-    /* title bar with retro gradient stripes */
-    fill_rect(w->x + 3, w->y + 3, w->w - 6, TITLE_H - 2, t0);
+    /* title bar: smooth three-stop horizontal gradient */
     tw = w->w - 6;
     for (i = 0; i < tw; i++) {
-        uint32_t r = ((t0 >> 16) & 0xFF) + ((((t1 >> 16) & 0xFF) - ((t0 >> 16) & 0xFF)) * i) / (tw > 1 ? tw - 1 : 1);
-        uint32_t g = ((t0 >> 8) & 0xFF) + ((((t1 >> 8) & 0xFF) - ((t0 >> 8) & 0xFF)) * i) / (tw > 1 ? tw - 1 : 1);
-        uint32_t b = (t0 & 0xFF) + (((t1 & 0xFF) - (t0 & 0xFF)) * i) / (tw > 1 ? tw - 1 : 1);
-        fill_rect(w->x + 3 + i, w->y + 3, 1, TITLE_H - 2, (r << 16) | (g << 8) | b);
+        uint32_t c;
+        if (tw <= 2) c = g1;
+        else if (i < tw / 2) c = wm_lerp_color(g0, g1, i, tw / 2);
+        else c = wm_lerp_color(g1, g2, i - tw / 2, tw - 1 - tw / 2);
+        fill_rect(w->x + 3 + i, w->y + 3, 1, TITLE_H - 2, c);
     }
+    /* glossy top highlight and title-bar bottom line */
+    fill_rect(w->x + 3, w->y + 3, w->w - 6, 1, focused ? 0xBFD8FF : 0x9AA6B8);
     fill_rect(w->x + 3, w->y + TITLE_H, w->w - 6, 1, 0xF3F6FB);
     /* app badge */
     fill_rect(w->x + 8, w->y + 7, 12, 12, accent);
     draw_bevel_edge(w->x + 8, w->y + 7, 12, 12, 0xF8FAFC, 0x334155);
-    fill_rect(w->x + 11, w->y + 10, 6, 6, (focused ? t0 : 0x7A8699));
+    fill_rect(w->x + 11, w->y + 10, 6, 6, (focused ? g1 : 0x7A8699));
     draw_text_n(w->x + 26, w->y + 9, win_display_title(w), (w->w - 104) / 8, title_fg, 0, 1, 1);
     /* winter touch on title bar */
     {
@@ -605,10 +638,138 @@ static const char *const SM_L_LBL[SM_L] = { "Terminal", "Notepad", "Paint", "Cal
 const int SM_R_APP[SM_R] = { APP_NWFS, APP_FILES, APP_DISPLAY, APP_SETTINGS, APP_DEVICES, APP_MONITOR };
 static const char *const SM_R_LBL[SM_R] = { "NWFS Explorer", "Floppy A:", "Display", "Settings", "Devices", "Monitor" };
 
+#define SM_HDR_H  44
+#define SM_PAD     8
+#define SM_GRP_H  18
+#define SM_ROW_H  28
+#define SM_FOOT_H 56
+#define TRAY_W   292
+
 int start_menu_w(void) { return 400; }
-int start_menu_h(void) { return 44 + 8 + SM_L * 28 + 10 + 34; }
+int start_menu_h(void) { return SM_HDR_H + SM_PAD + SM_GRP_H + SM_L * SM_ROW_H + SM_PAD + SM_FOOT_H; }
 int start_menu_x(void) { return 6; }
 int start_menu_y(void) { return g_sh - 36 - 4 - start_menu_h(); }
+
+static void wm_str_cat(char *dst, const char *src) {
+    k_strcpy(dst + k_strlen(dst), src);
+}
+static void wm_str_cat_u32(char *dst, uint32_t v) {
+    char tmp[12];
+    k_utoa(v, tmp);
+    wm_str_cat(dst, tmp);
+}
+
+/* Compact 16x16 colour icons used in the Start menu and power bar. */
+static void draw_start_icon(int kind, int x, int y, int hov) {
+    uint32_t bg = 0x334155, bd = 0x94A3B8, fg = 0xFFFFFF;
+    switch (kind) {
+        case 0:  bg = 0x0F172A; bd = 0x22C55E; fg = 0x4ADE80; break; /* Terminal */
+        case 1:  bg = 0xFDE68A; bd = 0xB45309; fg = 0x78350F; break; /* Notepad */
+        case 2:  bg = 0xEC4899; bd = 0xF9A8D4; break;                /* Paint */
+        case 3:  bg = 0xE2E8F0; bd = 0x475569; fg = 0x0F172A; break; /* Calculator */
+        case 4:  bg = 0xB91C1C; bd = 0xFCA5A5; break;                /* Minesweeper */
+        case 5:  bg = 0x6D28D9; bd = 0xC4B5FD; break;                /* HexView */
+        case 6:  bg = 0x1D4ED8; bd = 0x93C5FD; break;                /* Help */
+        case 7:  bg = 0x0369A1; bd = 0x7DD3FC; break;                /* Welcome */
+        case 8:  bg = 0x0F766E; bd = 0x5EEAD4; break;                /* Browser */
+        case 9:  bg = 0x2563EB; bd = 0xBFDBFE; break;                /* NWFS Explorer */
+        case 10: bg = 0x1D4ED8; bd = 0x93C5FD; break;                /* Floppy A: */
+        case 11: bg = 0x475569; bd = 0xCBD5E1; break;                /* Display */
+        case 12: bg = 0x64748B; bd = 0xE2E8F0; break;                /* Settings */
+        case 13: bg = 0x7C3AED; bd = 0xDDD6FE; break;                /* Devices */
+        case 14: bg = 0x0F766E; bd = 0x5EEAD4; break;                /* Monitor */
+        case 15: bg = 0xD97706; bd = 0xFDE68A; break;                /* Lock */
+        case 16: bg = 0x2563EB; bd = 0xBFDBFE; break;                /* Reboot */
+        default: bg = 0xDC2626; bd = 0xFCA5A5; break;                /* Power Off */
+    }
+    if (hov) bd = 0xFFFFFF;
+    fill_rect(x, y, 16, 16, bg);
+    draw_rect(x, y, 16, 16, bd);
+    fill_rect(x + 1, y + 1, 14, 1, bd);
+    switch (kind) {
+        case 0:
+            draw_text_t(x + 5, y + 4, ">", fg, 1);
+            break;
+        case 1:
+            fill_rect(x + 4, y + 5, 8, 1, fg);
+            fill_rect(x + 4, y + 8, 8, 1, fg);
+            fill_rect(x + 4, y + 11, 6, 1, fg);
+            break;
+        case 2:
+            fill_rect(x + 4, y + 4, 3, 3, 0xFFFFFF);
+            fill_rect(x + 9, y + 4, 3, 3, 0xFDE047);
+            fill_rect(x + 4, y + 9, 3, 3, 0x60A5FA);
+            fill_rect(x + 9, y + 9, 3, 3, 0x4ADE80);
+            break;
+        case 3:
+            draw_text_t(x + 4, y + 4, "+", fg, 1);
+            break;
+        case 4:
+            draw_text_t(x + 4, y + 4, "*", fg, 1);
+            break;
+        case 5:
+            draw_text_t(x + 4, y + 4, "H", fg, 1);
+            break;
+        case 6:
+            draw_text_t(x + 4, y + 4, "?", fg, 1);
+            break;
+        case 7:
+            draw_text_t(x + 4, y + 4, "*", fg, 1);
+            break;
+        case 8:
+            draw_rect(x + 3, y + 3, 10, 10, 0x99F6E4);
+            fill_rect(x + 7, y + 3, 2, 10, 0x5EEAD4);
+            fill_rect(x + 3, y + 7, 10, 2, 0x5EEAD4);
+            break;
+        case 9:
+            fill_rect(x + 3, y + 5, 10, 7, 0xFDE68A);
+            fill_rect(x + 3, y + 3, 5, 3, 0xFDE68A);
+            draw_rect(x + 3, y + 5, 10, 7, 0x92400E);
+            break;
+        case 10:
+            fill_rect(x + 3, y + 3, 10, 10, 0xF8FAFC);
+            fill_rect(x + 5, y + 3, 6, 4, 0x1E3A8A);
+            fill_rect(x + 5, y + 9, 6, 3, 0x94A3B8);
+            break;
+        case 11:
+            fill_rect(x + 3, y + 4, 10, 7, 0x38BDF8);
+            fill_rect(x + 5, y + 12, 6, 2, 0xE2E8F0);
+            fill_rect(x + 7, y + 11, 2, 2, 0xE2E8F0);
+            break;
+        case 12:
+            fill_rect(x + 4, y + 7, 8, 2, 0xF8FAFC);
+            fill_rect(x + 7, y + 4, 2, 8, 0xF8FAFC);
+            fill_rect(x + 6, y + 6, 4, 4, bg);
+            break;
+        case 13:
+            fill_rect(x + 5, y + 4, 6, 8, 0xEDE9FE);
+            fill_rect(x + 4, y + 3, 8, 1, 0xCBD5E1);
+            fill_rect(x + 4, y + 12, 8, 1, 0xCBD5E1);
+            fill_rect(x + 6, y + 6, 4, 4, bg);
+            break;
+        case 14:
+            fill_rect(x + 4, y + 9, 2, 4, 0xFDE047);
+            fill_rect(x + 7, y + 6, 2, 7, 0x4ADE80);
+            fill_rect(x + 10, y + 4, 2, 9, 0x60A5FA);
+            break;
+        case 15:
+            draw_rect(x + 5, y + 3, 6, 6, 0xFDE68A);
+            fill_rect(x + 4, y + 8, 8, 5, 0xFEF3C7);
+            fill_rect(x + 7, y + 10, 2, 2, 0x92400E);
+            break;
+        case 16:
+            draw_rect(x + 4, y + 4, 8, 8, 0xE0F2FE);
+            fill_rect(x + 6, y + 6, 4, 4, bg);
+            fill_rect(x + 9, y + 3, 3, 3, 0xFFFFFF);
+            break;
+        default:
+            draw_rect(x + 4, y + 5, 8, 8, 0xFFFFFF);
+            fill_rect(x + 6, y + 7, 4, 4, bg);
+            fill_rect(x + 7, y + 3, 2, 5, 0xFFFFFF);
+            fill_rect(x + 7, y + 5, 2, 2, bg);
+            break;
+    }
+}
 
 static void wm_start_activate(int item) {
     if (item >= 0 && item < SM_L) {
@@ -633,7 +794,7 @@ static void wm_start_activate(int item) {
         g_last_char = 0;
         login_screen_active = 1;
     }
-    if (item == SM_L + SM_R + 1) { /* Shutdown */
+    if (item == SM_L + SM_R + 1) { /* Power Off */
         g_start_open = 0; g_start_hover = -1;
         system_poweroff();
     }
@@ -641,133 +802,188 @@ static void wm_start_activate(int item) {
 
 int start_item_at(int mx, int my) {
     int x = start_menu_x(), y = start_menu_y(), w = start_menu_w(), h = start_menu_h();
-    int iy, i, lw, rw, rx, by;
+    int iy, i, lw, rw, rx, by, bby, sb, rb, lb;
     if (!g_start_open) return -1;
     if (!point_in_rect(mx, my, x, y, w, h)) return -1;
-    lw = 200; rw = w - lw; rx = x + lw; iy = y + 44 + 8;
-    for (i = 0; i < SM_L; i++) { if (point_in_rect(mx, my, x + 6, iy, lw - 12, 26)) return i; iy += 28; }
-    iy = y + 44 + 8;
-    for (i = 0; i < SM_R; i++) { if (point_in_rect(mx, my, rx + 6, iy, rw - 12, 26)) return SM_L + i; iy += 28; }
-    by = y + h - 30;
-    if (point_in_rect(mx, my, x + w - 252, by, 66, 24)) return SM_L + SM_R + 2; /* Lock */
-    if (point_in_rect(mx, my, x + w - 180, by, 72, 24)) return SM_L + SM_R; /* Reboot */
-    if (point_in_rect(mx, my, x + w - 100, by, 86, 24)) return SM_L + SM_R + 1; /* Shutdown */
+    lw = 200; rw = w - lw; rx = x + lw;
+    iy = y + SM_HDR_H + SM_PAD + SM_GRP_H;
+    for (i = 0; i < SM_L; i++) {
+        if (point_in_rect(mx, my, x + 6, iy, lw - 12, SM_ROW_H - 2)) return i;
+        iy += SM_ROW_H;
+    }
+    iy = y + SM_HDR_H + SM_PAD + SM_GRP_H;
+    for (i = 0; i < SM_R; i++) {
+        if (point_in_rect(mx, my, rx + 6, iy, rw - 12, SM_ROW_H - 2)) return SM_L + i;
+        iy += SM_ROW_H;
+    }
+    by = y + h - SM_FOOT_H;
+    bby = by + 22;
+    sb = x + w - 10 - 112;
+    rb = sb - 8 - 104;
+    lb = rb - 8 - 78;
+    if (point_in_rect(mx, my, lb, bby, 78, 28)) return SM_L + SM_R + 2; /* Lock */
+    if (point_in_rect(mx, my, rb, bby, 104, 28)) return SM_L + SM_R;    /* Reboot */
+    if (point_in_rect(mx, my, sb, bby, 112, 28)) return SM_L + SM_R + 1; /* Power Off */
     return -2;
 }
 
 void desktop_draw_start_menu(void) {
     int x = start_menu_x(), y = start_menu_y(), w = start_menu_w(), h = start_menu_h();
-    int lw = 200, rw = w - lw, rx = x + lw, i, iy, by;
-    fill_rect(x + 4, y + 4, w, h, 0x08101A);
-    fill_rect(x, y, w, h, 0x1F4F9A);
-    draw_rect(x, y, w, h, 0x0B2E66);
-    for (i = 0; i < 44; i++) {
-        uint32_t c = (i < 22) ? (0x2E6FD6 - i * 0x000203) : (0x1E56B8 - (i-22) * 0x000102);
-        fill_rect(x + 1, y + 1 + i, w - 2, 1, c);
+    int lw = 200, rw = w - lw, rx = x + lw;
+    int i, iy, by, bby, gy, body_h;
+    int sb, rb, lb;
+    uint32_t hovl, hovr, hovs;
+
+    /* Soft layered drop shadow and double frame. */
+    fill_rect(x + 7, y + 8, w, h, 0x04070C);
+    fill_rect(x + 5, y + 6, w, h, 0x070D16);
+    fill_rect(x + 3, y + 4, w, h, 0x0B1420);
+    fill_rect(x, y, w, h, 0x071B3A);
+    draw_rect(x + 1, y + 1, w - 2, h - 2, 0x6FA3E8);
+    fill_rect(x + 2, y + 2, w - 4, SM_HDR_H - 2, 0x1F4F9A);
+
+    /* Header gradient */
+    for (i = 0; i < SM_HDR_H - 2; i++) {
+        uint32_t c = (i < 21) ? (0x2E6FD6 - (uint32_t)i * 0x000203u) : (0x1E56B8 - (uint32_t)(i - 21) * 0x000102u);
+        fill_rect(x + 2, y + 2 + i, w - 4, 1, c);
     }
+    fill_rect(x + 2, y + 2, w - 4, 1, 0x8FBEFF);
+    fill_rect(x + 2, y + SM_HDR_H - 1, w - 4, 1, 0x0B2E66);
+
+    /* App logo tile */
     fill_rect(x + 10, y + 8, 28, 28, 0xF3F6FB);
     draw_rect(x + 10, y + 8, 28, 28, 0x0B2E66);
     fill_rect(x + 13, y + 11, 9, 9, 0xD94A3A);
     fill_rect(x + 23, y + 11, 9, 9, 0x4DAA4A);
     fill_rect(x + 13, y + 21, 9, 9, 0x3B82F6);
     fill_rect(x + 23, y + 21, 9, 9, 0xF2C14E);
-    draw_text_t(x + 46, y + 14, "NWdisketteOS v1.0", 0xFFFFFF, 1);
-    draw_text_t(x + 46, y + 26, "Floppy OS", 0xD7E8FF, 1);
-    fill_rect(x + 1, y + 44, lw, h - 44 - 34, 0xF6F8FC);
-    fill_rect(rx, y + 44, rw - 1, h - 44 - 34, 0xD7E6F8);
-    fill_rect(rx, y + 44, 1, h - 44 - 34, 0x9CB7DD);
-    draw_text_t(x + 12, y + 48, "Programs", 0x1F3F6A, 1);
-    fill_rect(x + 10, y + 58, lw - 20, 1, 0xC7D5EA);
-    iy = y + 44 + 8;
+    draw_text_t(x + 46, y + 13, "NWdisketteOS v1.0", 0xFFFFFF, 1);
+    draw_text_t(x + 46, y + 25, "Floppy OS Desktop", 0xD7E8FF, 1);
+
+    /* Body columns */
+    body_h = h - SM_HDR_H - SM_FOOT_H - 2;
+    fill_rect(x + 2, y + SM_HDR_H, lw - 2, body_h, 0xF6F8FC);
+    fill_rect(rx, y + SM_HDR_H, rw - 2, body_h, 0xD7E6F8);
+    fill_rect(rx - 1, y + SM_HDR_H, 1, body_h, 0x9CB7DD);
+
+    /* Group headings */
+    gy = y + SM_HDR_H + SM_PAD;
+    fill_rect(x + 12, gy + 4, 3, 8, 0x3B82F6);
+    draw_text_t(x + 19, gy + 4, "Programs", 0x1F3F6A, 1);
+    fill_rect(x + 10, gy + 15, lw - 20, 1, 0xC7D5EA);
+    fill_rect(rx + 12, gy + 4, 3, 8, 0x2563EB);
+    draw_text_t(rx + 19, gy + 4, "System", 0x1F3F6A, 1);
+    fill_rect(rx + 10, gy + 15, rw - 20, 1, 0xAFC6E4);
+
+    /* Programs column */
+    iy = y + SM_HDR_H + SM_PAD + SM_GRP_H;
     for (i = 0; i < SM_L; i++) {
         int hov = (g_start_hover == i);
-        if (hov) { fill_rect(x + 6, iy, lw - 12, 26, 0x2E62B8); draw_rect(x + 6, iy, lw - 12, 26, 0x8FB5F2); }
-        fill_rect(x + 12, iy + 5, 16, 16, 0xE6EDF8);
-        draw_rect(x + 12, iy + 5, 16, 16, hov ? 0xD7E8FF : 0x8AA3C7);
-        draw_text_t(x + 16, iy + 9, ">", hov ? 0x1F4F9A : 0x3B6FB6, 1);
-        draw_text_t(x + 34, iy + 9, SM_L_LBL[i], hov ? 0xFFFFFF : 0x111827, 1);
-        iy += 28;
+        if (hov) {
+            fill_rect(x + 6, iy, lw - 12, 26, 0x2E62B8);
+            fill_rect(x + 6, iy, lw - 12, 12, 0x3E74CC);
+            draw_rect(x + 6, iy, lw - 12, 26, 0x9FC2F5);
+            fill_rect(x + 6, iy, 3, 26, 0x7DD3FC);
+        }
+        draw_start_icon(i, x + 14, iy + 5, hov);
+        draw_text_t(x + 38, iy + 9, SM_L_LBL[i], hov ? 0xFFFFFF : 0x111827, 1);
+        iy += SM_ROW_H;
     }
-    draw_text_t(rx + 12, y + 48, "System", 0x1F3F6A, 1);
-    fill_rect(rx + 10, y + 58, rw - 20, 1, 0xAFC6E4);
-    iy = y + 44 + 8;
+
+    /* System column */
+    iy = y + SM_HDR_H + SM_PAD + SM_GRP_H;
     for (i = 0; i < SM_R; i++) {
         int idx = SM_L + i;
         int hov = (g_start_hover == idx);
-        if (hov) { fill_rect(rx + 6, iy, rw - 12, 26, 0x3A7AD6); draw_rect(rx + 6, iy, rw - 12, 26, 0xB7D6FF); }
-        fill_rect(rx + 12, iy + 5, 16, 16, 0xEEF4FC);
-        draw_rect(rx + 12, iy + 5, 16, 16, hov ? 0xD7E8FF : 0x7FA2CC);
-        draw_text_t(rx + 16, iy + 9, "*", hov ? 0xFFFFFF : 0x1F4F9A, 1);
-        draw_text_t(rx + 34, iy + 9, SM_R_LBL[i], hov ? 0xFFFFFF : 0x163A66, 1);
-        iy += 28;
+        if (hov) {
+            fill_rect(rx + 6, iy, rw - 12, 26, 0x3A7AD6);
+            fill_rect(rx + 6, iy, rw - 12, 12, 0x4E8BE0);
+            draw_rect(rx + 6, iy, rw - 12, 26, 0xB7D6FF);
+            fill_rect(rx + 6, iy, 3, 26, 0x93C5FD);
+        }
+        draw_start_icon(idx, rx + 14, iy + 5, hov);
+        draw_text_t(rx + 38, iy + 9, SM_R_LBL[i], hov ? 0xFFFFFF : 0x163A66, 1);
+        iy += SM_ROW_H;
     }
-    by = y + h - 34;
-    for (i = 0; i < 34; i++) {
-        uint32_t c = (i < 17) ? (0x2D6BD0 - i * 0x000202) : (0x1A4FA8 - (i-17) * 0x000101);
-        fill_rect(x + 1, by + i, w - 2, 1, c);
+
+    /* Power group footer */
+    by = y + h - SM_FOOT_H;
+    for (i = 0; i < SM_FOOT_H; i++) {
+        uint32_t c = (i < 28) ? (0x2D6BD0 - (uint32_t)i * 0x000101u)
+                              : (0x1A4FA8 - (uint32_t)(i - 28) * 0x000101u);
+        fill_rect(x + 2, by + i, w - 4, 1, c);
     }
-    fill_rect(x + 1, by, w - 2, 1, 0x6FA3E8);
-    {
-        int lb = x + w - 252;
-        int rb = x + w - 180;
-        int sb = x + w - 100;
-        int hovl = (g_start_hover == SM_L + SM_R + 2);
-        int hovr = (g_start_hover == SM_L + SM_R);
-        int hovs = (g_start_hover == SM_L + SM_R + 1);
-        fill_rect(lb, by + 5, 66, 24, hovl ? 0x2FA8C8 : 0x247894);
-        draw_bevel_edge(lb, by + 5, 66, 24, 0xC8F2FF, 0x0B3D4E);
-        draw_text_t(lb + 17, by + 13, "Lock", 0xFFFFFF, 1);
-        fill_rect(rb, by + 5, 72, 24, hovr ? 0x3F86E3 : 0x2E67C5);
-        draw_bevel_edge(rb, by + 5, 72, 24, 0xB8D6FF, 0x0F3E86);
-        draw_text_t(rb + 12, by + 13, "Reboot", 0xFFFFFF, 1);
-        fill_rect(sb, by + 5, 86, 24, hovs ? 0xD85A4A : 0xC84A3A);
-        draw_bevel_edge(sb, by + 5, 86, 24, 0xFFD0C8, 0x7A1F16);
-        draw_text_t(sb + 11, by + 13, "Shutdown", 0xFFFFFF, 1);
-    }
+    fill_rect(x + 2, by, w - 4, 1, 0x7FB2F0);
+    fill_rect(x + 12, by + 10, 3, 8, 0xFDE047);
+    draw_text_t(x + 19, by + 10, "Power", 0xE8F2FF, 1);
+
+    bby = by + 22;
+    sb = x + w - 10 - 112;
+    rb = sb - 8 - 104;
+    lb = rb - 8 - 78;
+    hovl = (g_start_hover == SM_L + SM_R + 2);
+    hovr = (g_start_hover == SM_L + SM_R);
+    hovs = (g_start_hover == SM_L + SM_R + 1);
+
+    fill_rect(lb, bby, 78, 28, hovl ? 0x2FA8C8 : 0x247894);
+    draw_bevel_edge(lb, bby, 78, 28, 0xC8F2FF, 0x0B3D4E);
+    if (hovl) draw_rect(lb + 1, bby + 1, 76, 26, 0xE0FAFF);
+    draw_start_icon(15, lb + 6, bby + 6, hovl);
+    draw_text_t(lb + 26, bby + 10, "Lock", 0xFFFFFF, 1);
+
+    fill_rect(rb, bby, 104, 28, hovr ? 0x3F86E3 : 0x2E67C5);
+    draw_bevel_edge(rb, bby, 104, 28, 0xB8D6FF, 0x0F3E86);
+    if (hovr) draw_rect(rb + 1, bby + 1, 102, 26, 0xE0F2FF);
+    draw_start_icon(16, rb + 6, bby + 6, hovr);
+    draw_text_t(rb + 26, bby + 10, "Reboot", 0xFFFFFF, 1);
+
+    fill_rect(sb, bby, 112, 28, hovs ? 0xE05243 : 0xC84A3A);
+    draw_bevel_edge(sb, bby, 112, 28, 0xFFD0C8, 0x7A1F16);
+    if (hovs) draw_rect(sb + 1, bby + 1, 110, 26, 0xFFE3DE);
+    draw_start_icon(17, sb + 6, bby + 6, hovs);
+    draw_text_t(sb + 26, bby + 10, "Power Off", 0xFFFFFF, 1);
 }
 
-static void draw_tray_icon(int kind, int x, int y) {
-    if (kind == 0) {
-        fill_rect(x + 2, y + 11, 16, 6, 0x334155);
-        fill_rect(x + 4, y + 6, 3, 5, 0x60A5FA);
-        fill_rect(x + 9, y + 3, 3, 8, 0x60A5FA);
-        fill_rect(x + 14, y + 6, 3, 5, 0x60A5FA);
-        fill_rect(x + 8, y + 13, 4, 3, 0x22D3EE);
-    } else if (kind == 1) {
-        fill_rect(x + 3, y + 3, 14, 14, 0x3B82F6);
-        fill_rect(x + 13, y + 3, 4, 4, 0x1E3A8A);
-        fill_rect(x + 6, y + 4, 6, 4, 0xE5E7EB);
-        fill_rect(x + 6, y + 11, 8, 5, 0xF8FAFC);
-        draw_rect(x + 3, y + 3, 14, 14, 0x93C5FD);
-    } else if (kind == 2) {
-        fill_rect(x + 2, y + 5, 16, 10, 0x1F2937);
-        draw_rect(x + 2, y + 5, 16, 10, 0x94A3B8);
-        fill_rect(x + 4, y + 7, 2, 2, 0xCBD5E1);
-        fill_rect(x + 7, y + 7, 2, 2, 0xCBD5E1);
-        fill_rect(x + 10, y + 7, 2, 2, 0xCBD5E1);
-        fill_rect(x + 13, y + 7, 2, 2, 0xCBD5E1);
-        fill_rect(x + 5, y + 11, 10, 2, 0xCBD5E1);
-    } else {
-        fill_rect(x + 3, y + 3, 14, 14, 0x0F172A);
-        draw_rect(x + 3, y + 3, 14, 14, 0x60A5FA);
-        fill_rect(x + 10, y + 5, 1, 5, 0x93C5FD);
-        fill_rect(x + 10, y + 10, 4, 1, 0x34D399);
-        fill_rect(x + 10, y + 10, 1, 1, 0xF8FAFC);
-    }
+static void draw_net_icon(int x, int y, int online) {
+    fill_rect(x, y, 16, 16, 0x0F172A);
+    draw_rect(x, y, 16, 16, 0x60A5FA);
+    draw_rect(x + 3, y + 2, 10, 12, 0x93C5FD);
+    fill_rect(x + 7, y + 2, 2, 12, 0x60A5FA);
+    fill_rect(x + 3, y + 7, 10, 2, 0x60A5FA);
+    fill_rect(x + 10, y + 10, 6, 6, 0x0F172A);
+    fill_rect(x + 11, y + 11, 4, 4, online ? 0x22C55E : 0xEF4444);
 }
 
-int taskbar_tray_x(void) { return g_sw - 198; }
+static void draw_mem_icon(int x, int y, uint32_t pct) {
+    uint32_t led = (pct >= 85u) ? 0xEF4444u : ((pct >= 60u) ? 0xF59E0Bu : 0x22C55Eu);
+    fill_rect(x, y, 16, 16, 0x0F172A);
+    draw_rect(x, y, 16, 16, 0x94A3B8);
+    fill_rect(x + 4, y + 4, 8, 8, 0x334155);
+    fill_rect(x + 6, y + 6, 4, 4, led);
+    fill_rect(x + 5, y + 1, 2, 2, 0xCBD5E1);
+    fill_rect(x + 9, y + 1, 2, 2, 0xCBD5E1);
+    fill_rect(x + 5, y + 13, 2, 2, 0xCBD5E1);
+    fill_rect(x + 9, y + 13, 2, 2, 0xCBD5E1);
+}
+
+static void draw_clock_icon(int x, int y) {
+    fill_rect(x, y, 16, 16, 0x0F172A);
+    draw_rect(x, y, 16, 16, 0x60A5FA);
+    draw_rect(x + 3, y + 3, 10, 10, 0x93C5FD);
+    fill_rect(x + 7, y + 4, 2, 5, 0xF8FAFC);
+    fill_rect(x + 7, y + 7, 4, 2, 0x34D399);
+}
+
+int taskbar_tray_x(void) { return g_sw - TRAY_W; }
 
 int taskbar_tray_hit(int mx, int my) {
     int ty = g_sh - 36;
-    int tx = taskbar_tray_x() + 6;
-    int i;
-    if (my < ty + 8 || my > ty + 27) return -1;
-    for (i = 0; i < 4; i++) {
-        int ix = tx + i * 22;
-        int iw = (i == 3) ? 96 : 20;
-        if (mx >= ix && mx < ix + iw) return i;
-    }
+    int tx = taskbar_tray_x();
+    if (my < ty + 4 || my > ty + 31) return -1;
+    if (mx >= tx + 4 && mx < tx + 86) return 0;   /* Network */
+    if (mx >= tx + 88 && mx < tx + 170) return 1; /* Memory */
+    if (mx >= tx + 172 && mx < tx + 200) return 2;/* Layout */
+    if (mx >= tx + 202 && mx < tx + 288) return 3;/* Clock */
     return -1;
 }
 
@@ -1121,6 +1337,7 @@ void login_draw_and_handle(void) {
 
     g_start_open = 0; g_ctx_open = 0; g_drag = 0; g_focus = -1;
     g_hover_close = g_hover_min = g_hover_max = -1;
+    g_tray_hover = -1;
 }
 
 void desktop_draw_taskbar(void) {
@@ -1189,17 +1406,99 @@ void desktop_draw_taskbar(void) {
         int tx = tray_x;
         uint32_t tbg = (g_theme==2)?0x0E1E16:(g_theme==1?0x1D57B8:0xC4CBD8);
         uint32_t tfg = (g_theme==2)?0x7FE0A8:(g_theme==1?0xFFFFFF:0x111827);
+        uint32_t hov_bg = (g_theme==2)?0x1A3326:(g_theme==1?0x2A6BD8:0xDCE3F0);
         int tray_w = w - tx; /* extend to right edge */
+        int netx = tx + 4, memx = tx + 88, langx = tx + 172, clkx = tx + 202;
+        int online = net_ready();
+        uint32_t mem_total = 0, mem_used = 0, mem_free = 0;
+        uint32_t mem_uk, mem_tk, mem_pct;
+        uint32_t net_fg = online ? ((g_theme==0)?0x15803D:0x86EFAC) : ((g_theme==0)?0xB91C1C:0xFCA5A5);
+        uint32_t bar_col, bar_bg = (g_theme==0)?0xE2E8F0:0x0A1410;
+
+        kmem_stats(&mem_total, &mem_used, &mem_free);
+        mem_uk = mem_used / 1024u;
+        mem_tk = mem_total / 1024u;
+        if (mem_tk == 0) { mem_tk = mem_total ? 1u : 0u; mem_uk = mem_used ? 1u : 0u; }
+        mem_pct = mem_tk ? (mem_uk * 100u) / mem_tk : 0u;
+        if (mem_pct > 100u) mem_pct = 100u;
+        bar_col = (mem_pct >= 85u) ? 0xEF4444u : ((mem_pct >= 60u) ? 0xF59E0Bu : 0x22C55Eu);
+
         fill_rect(tx, ty + 4, tray_w, 28, tbg);
         draw_bevel_edge(tx, ty + 4, tray_w, 28, (g_theme==0)?0x7A869B:0x0A1A2A, (g_theme==0)?0xF4F7FB:0x6FA8FF);
-        draw_tray_icon(0, tx + 6, ty + 8);
-        draw_tray_icon(1, tx + 28, ty + 8);
-        draw_tray_icon(2, tx + 50, ty + 8);
-        fill_rect(tx + 72, ty + 8, tray_w - 76, 20, (g_theme==2)?0x08120C:(g_theme==1?0x1A4FA8:0xB8C2D2));
-        draw_bevel_edge(tx + 72, ty + 8, tray_w - 76, 20, (g_theme==0)?0x7A869B:0x0A1A2A, (g_theme==0)?0xEEF2F8:0x8FC0FF);
-        draw_tray_icon(3, tx + 74, ty + 9);
-        draw_text_t(tx + 96, ty + 14, g_clock_str, tfg, 1);
-        draw_text_t(tx + 170, ty + 14, g_kbd_layout ? "RU" : "EN", tfg, 1);
+
+        /* Network status widget */
+        if (g_tray_hover == 0) { fill_rect(netx, ty + 6, 82, 24, hov_bg); draw_rect(netx, ty + 6, 82, 24, 0x93C5FD); }
+        draw_net_icon(netx + 4, ty + 8, online);
+        draw_text_t(netx + 24, ty + 14, online ? "ONLINE" : "OFFLINE", net_fg, 1);
+
+        /* Memory usage widget */
+        if (g_tray_hover == 1) { fill_rect(memx, ty + 6, 82, 24, hov_bg); draw_rect(memx, ty + 6, 82, 24, 0x93C5FD); }
+        draw_mem_icon(memx + 3, ty + 8, mem_pct);
+        draw_progress_bar(memx + 21, ty + 13, 24, 10, (int)mem_pct, bar_col, bar_bg, 0x64748B);
+        {
+            char pbuf[8];
+            pbuf[0] = 0;
+            wm_str_cat_u32(pbuf, mem_pct);
+            wm_str_cat(pbuf, "%");
+            draw_text_t(memx + 49, ty + 14, pbuf, tfg, 1);
+        }
+
+        /* Keyboard layout toggle */
+        if (g_tray_hover == 2) { fill_rect(langx, ty + 6, 28, 24, hov_bg); draw_rect(langx, ty + 6, 28, 24, 0x93C5FD); }
+        draw_text_t(langx + 6, ty + 14, g_kbd_layout ? "RU" : "EN", tfg, 1);
+
+        /* Digital clock widget */
+        if (g_tray_hover == 3) { fill_rect(clkx, ty + 6, 86, 24, hov_bg); draw_rect(clkx, ty + 6, 86, 24, 0x93C5FD); }
+        draw_clock_icon(clkx + 4, ty + 8);
+        draw_text_t(clkx + 22, ty + 14, g_clock_str, tfg, 1);
+
+        /* Hover tooltip above the taskbar */
+        if (!g_start_open && g_tray_hover >= 0) {
+            char tip[96];
+            int anchor = netx + 41;
+            int tw, th = 20, tipx, tipy;
+            tip[0] = 0;
+            if (g_tray_hover == 0) {
+                if (online) {
+                    uint32_t ip = 0, mask = 0, gw = 0, dns = 0;
+                    char ipb[20];
+                    net_get_ip(&ip, &mask, &gw, &dns);
+                    net_format_ip(ip, ipb);
+                    wm_str_cat(tip, "Network: Online - ");
+                    wm_str_cat(tip, ipb);
+                } else {
+                    wm_str_cat(tip, "Network: Offline");
+                }
+                anchor = netx + 41;
+            } else if (g_tray_hover == 1) {
+                wm_str_cat(tip, "Memory: ");
+                wm_str_cat_u32(tip, mem_uk);
+                wm_str_cat(tip, " / ");
+                wm_str_cat_u32(tip, mem_tk);
+                wm_str_cat(tip, " KB (");
+                wm_str_cat_u32(tip, mem_pct);
+                wm_str_cat(tip, "%)");
+                anchor = memx + 41;
+            } else if (g_tray_hover == 2) {
+                wm_str_cat(tip, "Keyboard layout: ");
+                wm_str_cat(tip, g_kbd_layout ? "RU" : "EN");
+                anchor = langx + 14;
+            } else {
+                wm_str_cat(tip, "Clock: ");
+                wm_str_cat(tip, g_clock_str);
+                anchor = clkx + 43;
+            }
+            tw = k_strlen(tip) * 8 + 12;
+            tipx = anchor - tw / 2;
+            tipy = ty - 26;
+            if (tipx < 4) tipx = 4;
+            if (tipx + tw > w - 4) tipx = w - 4 - tw;
+            fill_rect(tipx + 2, tipy + 2, tw, th, 0x05080E);
+            fill_rect(tipx, tipy, tw, th, 0x0F172A);
+            draw_rect(tipx, tipy, tw, th, 0x60A5FA);
+            fill_rect(tipx + 1, tipy + 1, tw - 2, 1, 0x93C5FD);
+            draw_text_t(tipx + 6, tipy + 6, tip, 0xE2E8F0, 1);
+        }
     }
 }
 
