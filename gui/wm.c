@@ -35,6 +35,10 @@ int g_exit_to_menu = 0;
 int g_theme = 0; /* 0 Classic Blue, 1 XP Luna, 2 Dark Hacker */
 uint8_t g_speaker_on = 1; /* PC Speaker state */
 
+int login_screen_active = 1;
+static int login_selected_user = 0; /* 0=Art, 1=Guest */
+static int login_first_frame = 1;
+
 typedef uint32_t u32u __attribute__((aligned(1)));
 
 /* raw physical pixel helpers (no UI scaling) */
@@ -290,20 +294,20 @@ int win_create(int type) {
     w = &g_windows[idx];
     memset(w, 0, sizeof(Window));
     w->used = 1; w->type = type; w->minimized = 0; w->maximized = 0;
-    if (type == APP_TERMINAL) { k_strcpy(w->title, "Terminal"); dw = 700; dh = 446; }
-    else if (type == APP_NOTEPAD) { k_strcpy(w->title, "Notepad"); dw = 560; dh = 340; }
-    else if (type == APP_CALC) { k_strcpy(w->title, "Calculator"); dw = 260; dh = 310; }
-    else if (type == APP_MONITOR) { k_strcpy(w->title, "Task Manager"); dw = 620; dh = 420; }
-    else if (type == APP_WELCOME) { k_strcpy(w->title, "Welcome"); dw = 500; dh = 270; }
-    else if (type == APP_FILES) { k_strcpy(w->title, "Files - A:"); dw = 520; dh = 380; }
-    else if (type == APP_MINES) { k_strcpy(w->title, "Minesweeper"); dw = 268; dh = 330; }
-    else if (type == APP_DEVICES) { k_strcpy(w->title, "Device Manager"); dw = 700; dh = 420; }
-    else if (type == APP_CLOCK) { k_strcpy(w->title, "Clock"); dw = 420; dh = 340; }
-    else if (type == APP_PAINT) { k_strcpy(w->title, "Paint"); dw = 560; dh = 420; }
-    else if (type == APP_HELP) { k_strcpy(w->title, "Help"); dw = 560; dh = 420; }
-    else if (type == APP_HEXVIEW) { k_strcpy(w->title, "HexView"); dw = 620; dh = 420; }
-    else if (type == APP_SETTINGS) { k_strcpy(w->title, "Settings"); dw = 560; dh = 400; }
-    else if (type == APP_BROWSER) { k_strcpy(w->title, "Browser"); dw = 600; dh = 400; }
+    if (type == APP_TERMINAL) { k_strcpy(w->title, "Terminal - Winter"); dw = 700; dh = 446; }
+    else if (type == APP_NOTEPAD) { k_strcpy(w->title, "Notepad - Snowfall"); dw = 560; dh = 340; }
+    else if (type == APP_CALC) { k_strcpy(w->title, "Calculator - Frost"); dw = 260; dh = 310; }
+    else if (type == APP_MONITOR) { k_strcpy(w->title, "Task Manager - Winter"); dw = 620; dh = 420; }
+    else if (type == APP_WELCOME) { k_strcpy(w->title, "Welcome - New Year 2027"); dw = 500; dh = 270; }
+    else if (type == APP_FILES) { k_strcpy(w->title, "Files - A: Winter"); dw = 520; dh = 380; }
+    else if (type == APP_MINES) { k_strcpy(w->title, "Minesweeper - Snowfield"); dw = 268; dh = 330; }
+    else if (type == APP_DEVICES) { k_strcpy(w->title, "Device Manager - Winter"); dw = 700; dh = 420; }
+    else if (type == APP_CLOCK) { k_strcpy(w->title, "Clock - New Year"); dw = 420; dh = 340; }
+    else if (type == APP_PAINT) { k_strcpy(w->title, "Paint - Snow Art"); dw = 560; dh = 420; }
+    else if (type == APP_HELP) { k_strcpy(w->title, "Help - Winter"); dw = 560; dh = 420; }
+    else if (type == APP_HEXVIEW) { k_strcpy(w->title, "HexView - Frost"); dw = 620; dh = 420; }
+    else if (type == APP_SETTINGS) { k_strcpy(w->title, "Settings - Winter"); dw = 560; dh = 400; }
+    else if (type == APP_BROWSER) { k_strcpy(w->title, "Browser - Snow"); dw = 600; dh = 400; }
     if (dw > g_sw - 16) dw = g_sw - 16;
     if (dh > top - 12) dh = top - 12;
     n = idx % 4;
@@ -436,6 +440,22 @@ void draw_window_frame(const Window *w, int idx) {
     draw_bevel_edge(w->x + 8, w->y + 7, 12, 12, 0xF8FAFC, 0x334155);
     fill_rect(w->x + 11, w->y + 10, 6, 6, (focused ? t0 : 0x7A8699));
     draw_text_n(w->x + 26, w->y + 9, win_display_title(w), (w->w - 104) / 8, title_fg, 0, 1, 1);
+    /* winter touch on title bar */
+    {
+        int sx = w->x + w->w - 90;
+        int sy = w->y + 6;
+        if (sx > w->x + 120) {
+            fill_rect(sx, sy + 2, 2, 2, 0xFFFFFFu);
+            fill_rect(sx + 6, sy + 5, 2, 2, 0xD7ECFFu);
+            fill_rect(sx + 12, sy + 1, 2, 2, 0xFFFFFFu);
+            fill_rect(sx + 18, sy + 6, 2, 2, 0xD7ECFFu);
+            /* tiny garland dots */
+            fill_rect(sx + 28, sy + 5, 3, 3, 0xFF4D6Du);
+            fill_rect(sx + 34, sy + 5, 3, 3, 0xFFD166u);
+            fill_rect(sx + 40, sy + 5, 3, 3, 0x4ADE80u);
+            fill_rect(sx + 46, sy + 5, 3, 3, 0x60A5FAu);
+        }
+    }
     /* content border */
     draw_bevel_edge(w->x + 3, w->y + TITLE_H + 1, w->w - 6, w->h - TITLE_H - 4, 0x6E7A8E, 0xF3F6FB);
     /* window buttons */
@@ -495,7 +515,7 @@ static const char *const SM_L_LBL[SM_L] = { "Terminal", "Notepad", "Paint", "Cal
 const int SM_R_APP[SM_R] = { APP_FILES, APP_DISPLAY, APP_SETTINGS, APP_DEVICES, APP_MONITOR };
 static const char *const SM_R_LBL[SM_R] = { "Floppy A:", "Display", "Settings", "Devices", "Monitor" };
 
-int start_menu_w(void) { return 360; }
+int start_menu_w(void) { return 400; }
 int start_menu_h(void) { return 44 + 8 + SM_L * 28 + 10 + 34; }
 int start_menu_x(void) { return 6; }
 int start_menu_y(void) { return g_sh - 36 - 4 - start_menu_h(); }
@@ -515,6 +535,14 @@ static void wm_start_activate(int item) {
         outb(0x64, 0xFE);
         for (;;) __asm__ __volatile__("cli; hlt");
     }
+    if (item == SM_L + SM_R + 2) { /* Lock: return to New Year login screen */
+        g_start_open = 0; g_start_hover = -1;
+        g_drag = 0;
+        login_first_frame = 1;
+        g_last_key = KEY_NONE;
+        g_last_char = 0;
+        login_screen_active = 1;
+    }
     if (item == SM_L + SM_R + 1) { /* Shutdown */
         g_start_open = 0; g_start_hover = -1;
         system_poweroff();
@@ -531,8 +559,9 @@ int start_item_at(int mx, int my) {
     iy = y + 44 + 8;
     for (i = 0; i < SM_R; i++) { if (point_in_rect(mx, my, rx + 6, iy, rw - 12, 26)) return SM_L + i; iy += 28; }
     by = y + h - 30;
-    if (point_in_rect(mx, my, x + w - 170, by, 74, 24)) return SM_L + SM_R;
-    if (point_in_rect(mx, my, x + w - 86, by, 78, 24)) return SM_L + SM_R + 1;
+    if (point_in_rect(mx, my, x + w - 252, by, 66, 24)) return SM_L + SM_R + 2; /* Lock */
+    if (point_in_rect(mx, my, x + w - 180, by, 72, 24)) return SM_L + SM_R; /* Reboot */
+    if (point_in_rect(mx, my, x + w - 100, by, 86, 24)) return SM_L + SM_R + 1; /* Shutdown */
     return -2;
 }
 
@@ -589,16 +618,21 @@ void desktop_draw_start_menu(void) {
     }
     fill_rect(x + 1, by, w - 2, 1, 0x6FA3E8);
     {
-        int rb = x + w - 170;
-        int sb = x + w - 86;
+        int lb = x + w - 252;
+        int rb = x + w - 180;
+        int sb = x + w - 100;
+        int hovl = (g_start_hover == SM_L + SM_R + 2);
         int hovr = (g_start_hover == SM_L + SM_R);
         int hovs = (g_start_hover == SM_L + SM_R + 1);
-        fill_rect(rb, by + 5, 74, 24, hovr ? 0x3F86E3 : 0x2E67C5);
-        draw_bevel_edge(rb, by + 5, 74, 24, 0xB8D6FF, 0x0F3E86);
-        draw_text_t(rb + 10, by + 13, "Reboot", 0xFFFFFF, 1);
-        fill_rect(sb, by + 5, 78, 24, hovs ? 0xD85A4A : 0xC84A3A);
-        draw_bevel_edge(sb, by + 5, 78, 24, 0xFFD0C8, 0x7A1F16);
-        draw_text_t(sb + 8, by + 13, "Shutdown", 0xFFFFFF, 1);
+        fill_rect(lb, by + 5, 66, 24, hovl ? 0x2FA8C8 : 0x247894);
+        draw_bevel_edge(lb, by + 5, 66, 24, 0xC8F2FF, 0x0B3D4E);
+        draw_text_t(lb + 17, by + 13, "Lock", 0xFFFFFF, 1);
+        fill_rect(rb, by + 5, 72, 24, hovr ? 0x3F86E3 : 0x2E67C5);
+        draw_bevel_edge(rb, by + 5, 72, 24, 0xB8D6FF, 0x0F3E86);
+        draw_text_t(rb + 12, by + 13, "Reboot", 0xFFFFFF, 1);
+        fill_rect(sb, by + 5, 86, 24, hovs ? 0xD85A4A : 0xC84A3A);
+        draw_bevel_edge(sb, by + 5, 86, 24, 0xFFD0C8, 0x7A1F16);
+        draw_text_t(sb + 11, by + 13, "Shutdown", 0xFFFFFF, 1);
     }
 }
 
@@ -811,6 +845,180 @@ static void wm_fallback_handle_click(void) {
     wm_left_press_consume();
 }
 
+/* ---- Login screen + festive desktop (snow/garland) ---- */
+#define SNOW_N 48
+static uint16_t snow_x[SNOW_N];
+static uint16_t snow_yfp[SNOW_N]; /* fixed point y*8 */
+static uint8_t snow_speed[SNOW_N];
+static uint8_t snow_phase[SNOW_N];
+static uint8_t snow_inited = 0;
+static uint32_t snow_frame = 0;
+
+static uint32_t login_rnd(uint32_t *s) { *s = (*s * 1664525u) + 1013904223u; return *s; }
+
+static void snow_init(void) {
+    uint32_t seed = g_ticks ^ 0xC0FFEEu ^ (uint32_t)(g_sw > 0 ? g_sw : 800);
+    int i;
+    for (i = 0; i < SNOW_N; i++) {
+        snow_x[i] = (uint16_t)(login_rnd(&seed) % (g_sw > 0 ? (uint32_t)g_sw : 800u));
+        snow_yfp[i] = (uint16_t)((login_rnd(&seed) % (g_sh > 0 ? (uint32_t)g_sh : 600u)) * 8u);
+        snow_speed[i] = (uint8_t)(4 + (login_rnd(&seed) % 5)); /* 4..8 */
+        snow_phase[i] = (uint8_t)(login_rnd(&seed) & 15u);
+    }
+    snow_inited = 1;
+}
+
+static void snow_step_and_draw(int x0, int y0, int w, int h, int allow_sway) {
+    int i;
+    if (!snow_inited) snow_init();
+    snow_frame++;
+    for (i = 0; i < SNOW_N; i++) {
+        int x, y;
+        snow_yfp[i] = (uint16_t)(snow_yfp[i] + snow_speed[i]);
+        y = (int)(snow_yfp[i] >> 3);
+        x = (int)snow_x[i];
+        if (allow_sway && (snow_frame % 12u) == (uint32_t)(i % 12)) {
+            if ((i & 1) == 0) x += ((snow_phase[i] & 1u) ? 1 : -1);
+            else x += ((snow_phase[i] & 2u) ? 1 : 0);
+            if (x < x0) x = x0 + w - 2;
+            if (x >= x0 + w) x = x0 + 1;
+            snow_x[i] = (uint16_t)x;
+        }
+        if (y >= y0 + h) {
+            uint32_t seed = g_ticks ^ (uint32_t)i * 1103515245u;
+            snow_yfp[i] = (uint16_t)(y0 * 8);
+            snow_x[i] = (uint16_t)(x0 + (int)(login_rnd(&seed) % (uint32_t)(w > 2 ? w - 2 : 2)));
+            snow_speed[i] = (uint8_t)(4 + (login_rnd(&seed) % 5));
+        }
+        y = (int)(snow_yfp[i] >> 3);
+        x = (int)snow_x[i];
+        if (x >= x0 && x < x0 + w && y >= y0 && y < y0 + h) {
+            uint32_t c = (i % 3 == 0) ? 0xFFFFFFu : ((i % 3 == 1) ? 0xD7ECFFu : 0xA9D4FFu);
+            fill_rect(x, y, 2, 2, c);
+            if (snow_speed[i] > 6) fill_rect(x + 1, y, 1, 1, 0xFFFFFFu);
+        }
+    }
+}
+
+static void draw_garland(int y) {
+    int x;
+    int sw = g_sw > 0 ? g_sw : 800;
+    fill_rect(0, y + 6, sw, 2, 0x35516Bu);
+    for (x = 8; x < sw - 8; x += 22) {
+        uint32_t colors[5] = { 0xFF4D6Du, 0xFFD166u, 0x4ADE80u, 0x60A5FAu, 0xF472B6u };
+        uint32_t c = colors[((x / 22) + (int)(snow_frame / 10u)) % 5];
+        if (((x / 22) + (int)(snow_frame / 6u)) % 7 == 0) c = 0xFFF7CCu;
+        fill_rect(x, y + 4, 8, 10, c);
+        fill_rect(x + 1, y + 5, 6, 8, c);
+        fill_rect(x + 2, y + 6, 2, 2, 0xFFFFFFu);
+        draw_rect(x, y + 4, 8, 10, 0x1F2937u);
+        fill_rect(x + 2, y + 2, 4, 3, 0x6B7280u);
+    }
+}
+
+void login_draw_and_handle(void) {
+    int sw = g_sw > 0 ? g_sw : 800;
+    int sh = g_sh > 0 ? g_sh : 600;
+    int card_w = 420, card_h = 280;
+    int card_x = (sw - card_w) / 2;
+    int card_y = (sh - card_h) / 2 + 40;
+    int mx = g_mouse_x / (g_scale > 0 ? g_scale : 1);
+    int my = g_mouse_y / (g_scale > 0 ? g_scale : 1);
+    int left_press = wm_left_press_edge();
+    static uint32_t last_enter_ms = 0;
+
+    if (!snow_inited) snow_init();
+
+    fill_screen(0x0A2747u);
+    fill_rect(0, 0, sw, 90, 0x0F3A66u);
+    fill_rect(0, 90, sw, 2, 0x5FA8E6u);
+    draw_garland(0);
+    /* snow hills */
+    fill_rect(0, sh - 70, sw, 70, 0xEAF6FFu);
+    fill_rect(0, sh - 70, sw, 6, 0xFFFFFFu);
+    fill_rect(40, sh - 92, 180, 30, 0xEAF6FFu);
+    fill_rect(180, sh - 104, 220, 42, 0xF5FBFFu);
+    fill_rect(sw - 260, sh - 98, 220, 36, 0xF2F9FFu);
+    snow_step_and_draw(0, 0, sw, sh, 1);
+
+    /* big RTC clock */
+    {
+        int cs = 3;
+        int cw = k_strlen(g_clock_str) * 8 * cs;
+        draw_text_t((sw - cw) / 2, 28, g_clock_str, 0xFFFFFFu, cs);
+    }
+    {
+        const char *title = "NWdisketteOS v1.0 - Happy New Year 2027!";
+        int tw = k_strlen(title) * 8;
+        draw_text_t((sw - tw) / 2, 86, title, 0xFFE38Au, 1);
+    }
+
+    /* card */
+    fill_rect(card_x + 6, card_y + 6, card_w, card_h, 0x08182Cu);
+    fill_rect(card_x, card_y, card_w, card_h, 0x123A63u);
+    draw_rect(card_x, card_y, card_w, card_h, 0x7DD3FCu);
+    fill_rect(card_x + 1, card_y + 1, card_w - 2, 2, 0xA7E4FFu);
+    draw_text_t(card_x + 24, card_y + 24, "Welcome", 0xFFFFFFu, 2);
+    draw_text_t(card_x + 24, card_y + 48, "Select profile to sign in", 0xB9D7F2u, 1);
+    draw_floppy_icon(card_x + card_w - 110, card_y + 26, 1, 0x2E6FE8u, 0xF2F6FCu, 0xC0C8D8u);
+
+    /* profiles */
+    {
+        int ux = card_x + 24, uy = card_y + 90, uw = card_w - 48, uh = 40;
+        fill_rect(ux, uy, uw, uh, (login_selected_user == 0) ? 0x1D5FA8u : 0x184A7Au);
+        draw_rect(ux, uy, uw, uh, (login_selected_user == 0) ? 0xA7E4FFu : 0x5A8DB8u);
+        fill_rect(ux + 10, uy + 8, 24, 24, 0xF59E0Bu); draw_rect(ux + 10, uy + 8, 24, 24, 0xFFE8A3u);
+        draw_text_t(ux + 18, uy + 16, "A", 0x3B2A00u, 1);
+        draw_text_t(ux + 44, uy + 12, "Art", 0xFFFFFFu, 1);
+        draw_text_t(ux + 44, uy + 24, "Administrator", 0xB9D7F2u, 1);
+        uy += 52;
+        fill_rect(ux, uy, uw, uh, (login_selected_user == 1) ? 0x1D5FA8u : 0x184A7Au);
+        draw_rect(ux, uy, uw, uh, (login_selected_user == 1) ? 0xA7E4FFu : 0x5A8DB8u);
+        fill_rect(ux + 10, uy + 8, 24, 24, 0x60A5FAu); draw_rect(ux + 10, uy + 8, 24, 24, 0xD7ECFFu);
+        draw_text_t(ux + 18, uy + 16, "G", 0x102A43u, 1);
+        draw_text_t(ux + 44, uy + 12, "Guest", 0xFFFFFFu, 1);
+        draw_text_t(ux + 44, uy + 24, "Limited profile", 0xB9D7F2u, 1);
+    }
+    /* Sign In button */
+    {
+        int bx = card_x + card_w - 140;
+        int by = card_y + card_h - 52;
+        fill_rect(bx, by, 116, 32, 0x22A35Au);
+        draw_rect(bx, by, 116, 32, 0xD7FFE7u);
+        fill_rect(bx + 1, by + 1, 114, 2, 0x86EFACu);
+        draw_text_t(bx + 24, by + 12, "Sign In", 0xFFFFFFu, 1);
+        draw_text_t(card_x + 24, card_y + card_h - 40, "Enter or click Sign In", 0xB9D7F2u, 1);
+
+        if (left_press) {
+            int ux = card_x + 24, uy = card_y + 90, uw = card_w - 48, uh = 40;
+            if (point_in_rect(mx, my, ux, uy, uw, uh)) {
+                login_selected_user = 0;
+                wm_left_press_consume(); g_prev_mouse_buttons = g_mouse_buttons; g_last_key = KEY_NONE; g_last_char = 0;
+            } else if (point_in_rect(mx, my, ux, uy + 52, uw, uh)) {
+                login_selected_user = 1;
+                wm_left_press_consume(); g_prev_mouse_buttons = g_mouse_buttons; g_last_key = KEY_NONE; g_last_char = 0;
+            } else if (point_in_rect(mx, my, bx, by, 116, 32)) {
+                login_screen_active = 0;
+                wm_left_press_consume(); g_prev_mouse_buttons = g_mouse_buttons; g_last_key = KEY_NONE; g_last_char = 0;
+            } else {
+                wm_left_press_consume(); g_prev_mouse_buttons = g_mouse_buttons;
+            }
+        }
+    }
+
+    if (g_last_key == KEY_ENTER || g_last_char == '\n' || g_last_char == '\r') {
+        uint32_t now = ms_now();
+        if ((uint32_t)(now - last_enter_ms) > 250u) {
+            login_screen_active = 0;
+            last_enter_ms = now;
+        }
+        g_last_key = KEY_NONE; g_last_char = 0;
+    }
+
+    g_start_open = 0; g_ctx_open = 0; g_drag = 0; g_focus = -1;
+    g_hover_close = g_hover_min = g_hover_max = -1;
+}
+
 void desktop_draw_taskbar(void) {
     int w = g_sw, h = g_sh, ty = h - 36, i;
     int tray_x = taskbar_tray_x();
@@ -895,6 +1103,55 @@ void desktop_draw_taskbar(void) {
 
 void draw_welcome(const Window *w)
 {
-    /* Minimal welcome screen – just fill with background */
-    (void)w;
+    int x0 = w->x + 1, y0 = w->y + TITLE_H;
+    int iw = w->w - 2, ih = w->h - TITLE_H - 1;
+    int i, r;
+
+    /* winter gradient backdrop inside the window */
+    for (i = 0; i < 8; i++) {
+        int band_y = y0 + (ih * i) / 8;
+        int band_h = (ih * (i + 1)) / 8 - (ih * i) / 8;
+        uint32_t c = 0x0A2444u + ((uint32_t)i * 0x000405u);
+        fill_rect(x0, band_y, iw, band_h, c);
+    }
+    /* snow hills at the bottom */
+    fill_rect(x0, y0 + ih - 34, iw, 34, 0xEAF6FFu);
+    fill_rect(x0, y0 + ih - 34, iw, 2, 0xFFFFFFu);
+    /* falling snow */
+    {
+        uint32_t seed = 0x57454C43u ^ (uint32_t)w->w;
+        for (i = 0; i < 26; i++) {
+            int sx, sy;
+            seed = seed * 1664525u + 1013904223u; sx = (int)(seed % (uint32_t)(iw > 2 ? iw - 2 : 2));
+            seed = seed * 1664525u + 1013904223u; sy = (int)(seed % (uint32_t)(ih > 2 ? ih - 2 : 2));
+            fill_rect(x0 + sx, y0 + sy, 2, 2, (i & 1) ? 0xFFFFFFu : 0xA9D4FFu);
+        }
+    }
+    /* Christmas tree on the left */
+    {
+        int tx = x0 + 62, by = y0 + ih - 34;
+        int s = (ih > 230) ? 2 : 1;
+        fill_rect(tx - 3 * s, by - 6 * s, 6 * s, 8 * s, 0x7A4A1Eu);
+        for (i = 0; i < 3; i++) {
+            int h = 16 * s;
+            int bottom = by - (6 + i * 10) * s;
+            int top = bottom - h;
+            int half = (18 - i * 4) * s;
+            for (r = 0; r < h; r++) {
+                int ww = (half * r) / (h > 1 ? h - 1 : 1);
+                fill_rect(tx - ww, top + r, ww * 2 + 1, 1, ((r + i) & 1) ? 0x15803Du : 0x1EA354u);
+            }
+        }
+        fill_rect(tx - 10 * s, by - 14 * s, 2 * s, 2 * s, 0xEF4444u);
+        fill_rect(tx + 6 * s,  by - 16 * s, 2 * s, 2 * s, 0xFACC15u);
+        fill_rect(tx - 2 * s,  by - 26 * s, 2 * s, 2 * s, 0x60A5FAu);
+        fill_rect(tx - 2 * s,  by - 43 * s, 4 * s, 3 * s, 0xFFD166u);
+        fill_rect(tx - 1 * s,  by - 46 * s, 2 * s, 8 * s, 0xFFE38Au);
+    }
+    /* greeting text */
+    draw_text_t(x0 + iw - 12 - 21 * 8, y0 + 18, "Happy New Year 2027!", 0xFFE38Au, 1);
+    draw_text_t(x0 + iw - 12 - 26 * 8, y0 + 36, "May your floppies never fail!", 0xD7ECFFu, 1);
+    draw_text_t(x0 + iw / 2 - k_strlen("NWdisketteOS v1.0") * 4, y0 + 62, "NWdisketteOS v1.0", 0xFFFFFFu, 1);
+    draw_text_t(x0 + iw / 2 - k_strlen("Winter Edition - 1.44 MB of joy") * 4, y0 + 80, "Winter Edition - 1.44 MB of joy", 0xB9D7F2u, 1);
+    draw_text_t(x0 + 12, y0 + ih - 16, "Press Enter or Esc to close", 0x1E3A5Fu, 1);
 }

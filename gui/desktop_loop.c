@@ -94,6 +94,8 @@ void desktop_loop(void) {
     int last_focus = -2;
     int last_layout;
     uint32_t last_monitor_ms = 0;
+    uint32_t last_snow_ms = 0;
+    int snow_anim = 0;
     uint32_t t0;
 
     kbd_flush();
@@ -128,10 +130,27 @@ void desktop_loop(void) {
     kbd_flush();
     g_prev_mouse_buttons = 0;
 
-    open_app(APP_TERMINAL);
     clock_update(1);
+    if (login_screen_active) {
+        while (login_screen_active) {
+            input_poll();
+            cursor_forget();
+            login_draw_and_handle();
+            swap_buffers();
+            cursor_draw();
+            wait_ms(25);
+        }
+        kbd_flush();
+        g_last_key = KEY_NONE;
+        g_last_char = 0;
+        g_prev_mouse_buttons = g_mouse_buttons;
+        cursor_forget();
+    }
+
+    open_app(APP_TERMINAL);
     term_blink_ms = ms_now();
     last_monitor_ms = ms_now();
+    last_snow_ms = ms_now();
     g_last_input_tick = ms_now();
     config_load();
     last_layout = g_kbd_layout;
@@ -258,6 +277,11 @@ void desktop_loop(void) {
         if (g_exit_to_menu) { cursor_forget(); return; }
 
         /* timers */
+        if ((uint32_t)(now - last_snow_ms) >= 50u) {
+            last_snow_ms = now;
+            desktop_snow_tick();
+            snow_anim = 1;
+        }
         if (clock_update(0)) scene_dirty = 1;
         if (win_find_by_type(APP_MONITOR) >= 0 && (uint32_t)(now - last_monitor_ms) >= 250u) {
             int mi = win_find_by_type(APP_MONITOR);
@@ -284,6 +308,12 @@ void desktop_loop(void) {
             swap_buffers();
             cursor_draw();
             scene_dirty = 0;
+            snow_anim = 0;
+        } else if (snow_anim) {
+            cursor_restore();
+            desktop_snow_redraw(); /* blits only changed flake rects to framebuffer */
+            cursor_draw();
+            snow_anim = 0;
         } else {
             cursor_update();
         }
@@ -295,6 +325,32 @@ void desktop_loop(void) {
         (void)t0;
         cpu_idle();
     }
+}
+
+/* Jingle Bells opening phrase via PC Speaker (E E E | E E E | E G C D E). */
+static void play_jingle_bells(void)
+{
+    static const uint16_t freqs[] = {
+        659, 659, 659, 0,
+        659, 659, 659, 0,
+        659, 784, 523, 587, 659, 0
+    };
+    static const uint16_t durs[] = {
+        110, 110, 110, 50,
+        110, 110, 110, 50,
+        110, 110, 110, 110, 180, 60
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(freqs) / sizeof(freqs[0])); i++) {
+        if (freqs[i] == 0) {
+            speaker_off();
+            sleep_ms(durs[i]);
+        } else {
+            speaker_beep(freqs[i], durs[i]);
+            sleep_ms(20);
+        }
+    }
+    speaker_off();
 }
 
 void boot_nwdisketteos(void) {
@@ -309,8 +365,6 @@ void boot_nwdisketteos(void) {
     }
     boot_step1_scan();
     boot_step2_logs();
-    speaker_beep_busy(784, 70);
-    speaker_beep_busy(988, 70);
-    speaker_beep_busy(1175, 90);
+    if (g_speaker_on) play_jingle_bells();
     desktop_loop();
 }

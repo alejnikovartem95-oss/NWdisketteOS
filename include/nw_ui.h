@@ -76,12 +76,19 @@ void screensaver_run(void);
 int config_load(void);
 int config_save(void);
 
+/* New Year login screen */
+extern int login_screen_active;
+void login_draw_and_handle(void);
+
 /* Desktop icons and menus */
 #define ICON_W 88
 #define ICON_H 84
 #define ICON_COUNT 14
 
 void desktop_draw_wallpaper(void);
+void desktop_snow_tick(void);
+void desktop_snow_draw_all(void);
+void desktop_snow_redraw(void);
 void desktop_draw_icons(void);
 void desktop_draw_taskbar(void);
 void desktop_draw_start_menu(void);

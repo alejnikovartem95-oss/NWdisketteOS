@@ -174,6 +174,30 @@ void desktop_draw_icons(void) {
     }
 }
 
+static void wallpaper_draw_tree(int cx, int base_y, int s)
+{
+    int i, r;
+    uint32_t greens[2] = { 0x15803Du, 0x1EA354u };
+    fill_rect(cx - 3 * s, base_y - 7 * s, 6 * s, 9 * s, 0x7A4A1Eu);
+    for (i = 0; i < 3; i++) {
+        int h = 18 * s;
+        int bottom = base_y - (7 + i * 12) * s;
+        int top = bottom - h;
+        int half = (20 - i * 5) * s;
+        for (r = 0; r < h; r++) {
+            int w = (half * r) / (h > 1 ? h - 1 : 1);
+            fill_rect(cx - w, top + r, w * 2 + 1, 1, greens[(r + i) & 1]);
+        }
+    }
+    fill_rect(cx - 11 * s, base_y - 16 * s, 2 * s, 2 * s, 0xEF4444u);
+    fill_rect(cx + 8 * s,  base_y - 18 * s, 2 * s, 2 * s, 0xFACC15u);
+    fill_rect(cx - 2 * s,  base_y - 28 * s, 2 * s, 2 * s, 0x60A5FAu);
+    fill_rect(cx - 14 * s, base_y - 26 * s, 2 * s, 2 * s, 0xF472B6u);
+    fill_rect(cx - 6 * s,  base_y - 39 * s, 2 * s, 2 * s, 0xFACC15u);
+    fill_rect(cx - 3 * s, base_y - 49 * s, 6 * s, 3 * s, 0xFFD166u);
+    fill_rect(cx - 2 * s, base_y - 52 * s, 4 * s, 9 * s, 0xFFE38Au);
+}
+
 void desktop_draw_wallpaper(void) {
     int y;
     uint32_t r0, g0, b0, r1, g1, b1;
@@ -190,10 +214,47 @@ void desktop_draw_wallpaper(void) {
         fill_row(row, g_fb_w, (r << 16) | (g << 8) | b);
         row += (uint32_t)g_fb_w * 3u;
     }
+
+    /* New Year wallpaper: string of lights, snow hills and a tree (snow is animated separately) */
     {
-        uint32_t wc = (g_theme==2)?0x0A5A2A:((g_theme==1)?0x2E6B3A:0x2E6B93);
-        draw_text_t(g_sw - 12 - 12 * 8, g_sh - 36 - 22, "NWdisketteOS", wc, 1);
-        draw_text_t(g_sw - 12 - 4 * 8, g_sh - 36 - 34, "v1.0", wc, 1);
+        int sw = g_sw > 0 ? g_sw : 800;
+        int sh = g_sh > 0 ? g_sh : 600;
+        int task_top = sh - 36;
+        int i;
+        uint32_t hill_c = (g_theme == 2) ? 0x0D3A20u : 0xDDEEFFu;
+        uint32_t hill_hi = (g_theme == 2) ? 0x1E6B3Au : 0xFFFFFFu;
+
+        /* garland wire + coloured bulbs along the top edge */
+        fill_rect(0, 7, sw, 1, 0x35516Bu);
+        for (i = 10; i < sw - 10; i += 26) {
+            uint32_t lc = ((i / 26) % 5 == 0) ? 0xFF4D6Du :
+                          ((i / 26) % 5 == 1) ? 0xFFD166u :
+                          ((i / 26) % 5 == 2) ? 0x4ADE80u :
+                          ((i / 26) % 5 == 3) ? 0x60A5FAu : 0xF472B6u;
+            fill_rect(i, 6, 5, 6, lc);
+            fill_rect(i + 1, 7, 2, 2, 0xFFFFFFu);
+        }
+
+        /* snow hills just above the taskbar */
+        if (task_top > 30) {
+            fill_rect(0, task_top - 18, sw, 18, hill_c);
+            fill_rect(0, task_top - 18, sw, 2, hill_hi);
+            fill_rect(30, task_top - 30, sw / 4, 14, hill_c);
+            fill_rect(sw - 30 - sw / 4, task_top - 26, sw / 4, 10, hill_c);
+        }
+
+        /* pixel Christmas tree on the right side */
+        if (sw >= 560 && task_top > 200) {
+            wallpaper_draw_tree(sw - 140, task_top - 22, 2);
+        }
+
+        /* greeting in the top-right corner */
+        {
+            const char *greet = "Happy New Year 2027!";
+            int gx = sw - 12 - k_strlen(greet) * 8;
+            draw_text_t(gx, 14, greet, 0xFFE38Au, 1);
+            draw_text_t(gx + 32, 30, "NWdisketteOS v1.0", 0xB9D7F2u, 1);
+        }
     }
 }
 
@@ -233,6 +294,231 @@ void desktop_draw_ctx_menu(void) {
     }
 }
 
+/* ---- Animated desktop snow (sprite overlay on the backbuffer) ---- */
+#define DSNOW_N 64
+#define DSNOW_TOP 14
+#define DSNOW_MAX_PX 6 /* 2 logical px at max UI scale 3 */
+static uint16_t dsnow_x[DSNOW_N];
+static uint16_t dsnow_yfp[DSNOW_N]; /* fixed point y*8 */
+static uint8_t dsnow_speed[DSNOW_N]; /* 1/8 px per tick */
+static uint8_t dsnow_phase[DSNOW_N];
+static uint32_t dsnow_rng = 0x4E574F53u;
+static uint8_t dsnow_inited = 0;
+static uint32_t dsnow_frame = 0;
+static int dsnow_w = 0, dsnow_h = 0;
+/* Saved background under each drawn flake so animation does not redraw the scene. */
+static uint8_t dsnow_bg[DSNOW_N][DSNOW_MAX_PX * DSNOW_MAX_PX * 3];
+static uint8_t dsnow_drawn[DSNOW_N];
+static uint8_t dsnow_rw[DSNOW_N], dsnow_rh[DSNOW_N];
+static uint16_t dsnow_px[DSNOW_N], dsnow_py[DSNOW_N];
+
+static uint32_t dsnow_rand(void) {
+    dsnow_rng = dsnow_rng * 1664525u + 1013904223u;
+    return dsnow_rng;
+}
+
+static int dsnow_bottom(int h) {
+    int b = h - 36 - 18; /* just above the snow hills / taskbar */
+    return b > DSNOW_TOP + 16 ? b : h - 40;
+}
+
+static void dsnow_reset_flake(int i, int sw, int h, int random_y) {
+    int top = DSNOW_TOP, bottom = dsnow_bottom(h);
+    int span = sw > 8 ? sw - 6 : 4;
+    dsnow_x[i] = (uint16_t)(2 + (int)(dsnow_rand() % (uint32_t)span));
+    if (random_y) {
+        int yrange = bottom - top - 2;
+        dsnow_yfp[i] = (uint16_t)((top + (int)(dsnow_rand() % (uint32_t)(yrange > 1 ? yrange : 1))) * 8);
+    } else {
+        dsnow_yfp[i] = (uint16_t)(top * 8);
+    }
+    dsnow_speed[i] = (uint8_t)(10 + (dsnow_rand() % 13)); /* 10..22 => 1.25..2.75 px/tick */
+    dsnow_phase[i] = (uint8_t)(dsnow_rand() & 63u);
+}
+
+static void desktop_snow_init(int sw, int h) {
+    int i;
+    dsnow_rng = 0x4E574F53u ^ (uint32_t)sw ^ ((uint32_t)h << 8);
+    for (i = 0; i < DSNOW_N; i++) {
+        dsnow_reset_flake(i, sw, h, 1);
+        dsnow_drawn[i] = 0;
+    }
+    dsnow_frame = 0;
+    dsnow_w = sw; dsnow_h = h;
+    dsnow_inited = 1;
+}
+
+static void dsnow_ensure_init(int sw, int h) {
+    if (!dsnow_inited || dsnow_w != sw || dsnow_h != h) desktop_snow_init(sw, h);
+}
+
+void desktop_snow_tick(void) {
+    int sw = g_sw > 0 ? g_sw : 800;
+    int h = g_sh > 0 ? g_sh : 600;
+    int i, bottom;
+    dsnow_ensure_init(sw, h);
+    bottom = dsnow_bottom(h);
+    dsnow_frame++;
+    for (i = 0; i < DSNOW_N; i++) {
+        int y;
+        dsnow_yfp[i] = (uint16_t)(dsnow_yfp[i] + dsnow_speed[i]);
+        y = (int)(dsnow_yfp[i] >> 3);
+        if (y >= bottom) dsnow_reset_flake(i, sw, h, 0);
+    }
+}
+
+/* Foreground regions that snow must not paint over. */
+static int dsnow_blocked(int x, int y, int sw, int h) {
+    int task_top = h - 36;
+    int i;
+    if (y < DSNOW_TOP || y >= dsnow_bottom(h)) return 1;
+    /* garland and greeting along the top edge */
+    if (y < 48 && x >= sw - 196) return 1;
+    /* Christmas tree in the lower-right corner */
+    if (sw >= 560 && task_top > 200) {
+        int cx = sw - 140;
+        int base = task_top - 22;
+        if (x + 2 > cx - 44 && x < cx + 44 && y + 2 > base - 108 && y < base + 8) return 1;
+    }
+    /* desktop icons (and their labels) */
+    for (i = 0; i < ICON_COUNT; i++) {
+        int ix, iy;
+        icon_rect(i, &ix, &iy);
+        if (ix + ICON_W > sw) continue;
+        if (x + 2 > ix && x < ix + ICON_W && y + 2 > iy && y < iy + ICON_H) return 1;
+    }
+    /* open windows (including their drop shadows) */
+    for (i = 0; i < g_win_count; i++) {
+        Window *w = &g_windows[i];
+        if (!w->used || w->minimized) continue;
+        if (x + 2 > w->x - 4 && x < w->x + w->w + 4 &&
+            y + 2 > w->y - 4 && y < w->y + w->h + 4) return 1;
+    }
+    /* start and context menus */
+    if (g_start_open) {
+        int sx = start_menu_x(), sy = start_menu_y();
+        int sww = start_menu_w(), shh = start_menu_h();
+        if (x + 2 > sx && x < sx + sww && y + 2 > sy && y < sy + shh) return 1;
+    }
+    if (g_ctx_open) {
+        if (x + 2 > g_ctx_x && x < g_ctx_x + 180 &&
+            y + 2 > g_ctx_y && y < g_ctx_y + ctx_menu_h()) return 1;
+    }
+    return 0;
+}
+
+static void dsnow_save_rect(int i, int x, int y) {
+    int s = g_scale > 0 ? g_scale : 1;
+    int px = x * s, py = y * s;
+    int w = 2 * s, h = 2 * s;
+    int row;
+    uint8_t *bb = bb_ptr();
+    if (px < 0) { w += px; px = 0; }
+    if (py < 0) { h += py; py = 0; }
+    if (px + w > g_fb_w) w = g_fb_w - px;
+    if (py + h > g_fb_h) h = g_fb_h - py;
+    if (w <= 0 || h <= 0 || w > DSNOW_MAX_PX || h > DSNOW_MAX_PX) return;
+    dsnow_px[i] = (uint16_t)px;
+    dsnow_py[i] = (uint16_t)py;
+    dsnow_rw[i] = (uint8_t)w;
+    dsnow_rh[i] = (uint8_t)h;
+    for (row = 0; row < h; row++) {
+        const uint8_t *src = bb + ((uint32_t)(py + row) * (uint32_t)g_fb_w + (uint32_t)px) * 3u;
+        uint8_t *dst = &dsnow_bg[i][(uint32_t)row * (uint32_t)DSNOW_MAX_PX * 3u];
+        int k;
+        for (k = 0; k < w * 3; k++) dst[k] = src[k];
+    }
+    dsnow_drawn[i] = 1;
+}
+
+static void dsnow_restore_one(int i) {
+    int row;
+    uint8_t *bb;
+    if (!dsnow_drawn[i]) return;
+    bb = bb_ptr();
+    for (row = 0; row < dsnow_rh[i]; row++) {
+        uint8_t *dst = bb + ((uint32_t)(dsnow_py[i] + row) * (uint32_t)g_fb_w + (uint32_t)dsnow_px[i]) * 3u;
+        const uint8_t *src = &dsnow_bg[i][(uint32_t)row * (uint32_t)DSNOW_MAX_PX * 3u];
+        int k;
+        for (k = 0; k < dsnow_rw[i] * 3; k++) dst[k] = src[k];
+    }
+    dsnow_drawn[i] = 0;
+}
+
+static void dsnow_draw_one(int i, int sw, int h) {
+    int y = (int)(dsnow_yfp[i] >> 3);
+    int x = (int)dsnow_x[i];
+    int ph, sway;
+    uint32_t c;
+    if (y < DSNOW_TOP || y >= dsnow_bottom(h)) return;
+    /* gentle left/right sway (triangle wave, +-3 px) */
+    ph = (int)((dsnow_frame + (uint32_t)dsnow_phase[i] * 3u) & 63u);
+    sway = (ph < 32) ? ((ph * 6) / 32 - 3) : (((64 - ph) * 6) / 32 - 3);
+    x += sway;
+    if (x < 1 || x >= sw - 2) return;
+    if (dsnow_blocked(x, y, sw, h)) return;
+    dsnow_save_rect(i, x, y);
+    if (!dsnow_drawn[i]) return;
+    c = (i % 3 == 0) ? 0xFFFFFFu : ((i % 3 == 1) ? 0xD7ECFFu : 0xA9D4FFu);
+    fill_rect(x, y, 2, 2, c);
+    if (dsnow_speed[i] > 16) fill_rect(x + 1, y, 1, 1, 0xFFFFFFu);
+}
+
+static void dsnow_render_all(void) {
+    int sw = g_sw > 0 ? g_sw : 800;
+    int h = g_sh > 0 ? g_sh : 600;
+    int i;
+    for (i = 0; i < DSNOW_N; i++) dsnow_draw_one(i, sw, h);
+}
+
+/* Called after a full scene redraw: old saved pixels are already overwritten. */
+void desktop_snow_draw_all(void) {
+    int sw = g_sw > 0 ? g_sw : 800;
+    int h = g_sh > 0 ? g_sh : 600;
+    int i;
+    dsnow_ensure_init(sw, h);
+    for (i = 0; i < DSNOW_N; i++) dsnow_drawn[i] = 0;
+    dsnow_render_all();
+}
+
+/* Animated frame: restore old flakes, draw at new positions, blit dirty rects. */
+void desktop_snow_redraw(void) {
+    int sw = g_sw > 0 ? g_sw : 800;
+    int h = g_sh > 0 ? g_sh : 600;
+    int i;
+    uint8_t old_drawn[DSNOW_N];
+    uint8_t old_w[DSNOW_N], old_h[DSNOW_N];
+    uint16_t old_x[DSNOW_N], old_y[DSNOW_N];
+    dsnow_ensure_init(sw, h);
+    for (i = 0; i < DSNOW_N; i++) {
+        old_drawn[i] = dsnow_drawn[i];
+        old_x[i] = dsnow_px[i]; old_y[i] = dsnow_py[i];
+        old_w[i] = dsnow_rw[i]; old_h[i] = dsnow_rh[i];
+    }
+    for (i = DSNOW_N - 1; i >= 0; i--) dsnow_restore_one(i);
+    dsnow_render_all();
+    for (i = 0; i < DSNOW_N; i++) {
+        int x0, y0, x1, y1, have = 0;
+        if (old_drawn[i]) {
+            x0 = old_x[i]; y0 = old_y[i];
+            x1 = x0 + old_w[i]; y1 = y0 + old_h[i];
+            have = 1;
+        }
+        if (dsnow_drawn[i]) {
+            int nx0 = dsnow_px[i], ny0 = dsnow_py[i];
+            int nx1 = nx0 + dsnow_rw[i], ny1 = ny0 + dsnow_rh[i];
+            if (!have) { x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1; have = 1; }
+            else {
+                if (nx0 < x0) x0 = nx0;
+                if (ny0 < y0) y0 = ny0;
+                if (nx1 > x1) x1 = nx1;
+                if (ny1 > y1) y1 = ny1;
+            }
+        }
+        if (have) blit_rect_fb(x0, y0, x1 - x0, y1 - y0);
+    }
+}
+
 void desktop_draw_scene(void) {
     int i;
     desktop_draw_wallpaper();
@@ -245,4 +531,6 @@ void desktop_draw_scene(void) {
     desktop_draw_taskbar();
     if (g_start_open) desktop_draw_start_menu();
     desktop_draw_ctx_menu();
+    /* Animated snow overlay goes last, clipped around icons/windows/menus. */
+    desktop_snow_draw_all();
 }
