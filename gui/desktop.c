@@ -45,30 +45,32 @@ const char *desktop_icon_label(int icon_idx) {
 }
 
 static void draw_icon_label_crisp(int tx, int ty, const char *label) {
+    const WmThemePalette *t = wm_theme();
     int lx = tx + (ICON_W - k_strlen(label) * 8) / 2;
     int ly = ty + ICON_TXT_Y_OFFSET;
-    /* subtle dark outline for readability */
-    draw_text_t(lx - 1, ly, label, 0x06101E, 1);
-    draw_text_t(lx + 1, ly, label, 0x06101E, 1);
-    draw_text_t(lx, ly - 1, label, 0x06101E, 1);
-    draw_text_t(lx, ly + 1, label, 0x06101E, 1);
-    draw_text_t(lx + 1, ly + 1, label, 0x06101E, 1);
-    draw_text_t(lx, ly, label, 0xF5F8FC, 1);
+    /* subtle outline for readability */
+    draw_text_t(lx - 1, ly, label, t->icon_outline, 1);
+    draw_text_t(lx + 1, ly, label, t->icon_outline, 1);
+    draw_text_t(lx, ly - 1, label, t->icon_outline, 1);
+    draw_text_t(lx, ly + 1, label, t->icon_outline, 1);
+    draw_text_t(lx + 1, ly + 1, label, t->icon_outline, 1);
+    draw_text_t(lx, ly, label, t->icon_text, 1);
 }
 
 void desktop_draw_icons(void) {
+    const WmThemePalette *t = wm_theme();
     int i;
     for (i = 0; i < ICON_COUNT; i++) {
         int tx, ty, px, py;
         icon_rect(i, &tx, &ty);
         if (tx + ICON_W > g_sw) continue;
         if (clip_active() && !clip_intersects_logical(tx, ty, ICON_W, ICON_H)) continue;
-        fill_rect(tx, ty, ICON_W, ICON_H, 0x0F1B2E);
-        draw_rect(tx, ty, ICON_W, ICON_H, 0x334A6E);
-        fill_rect(tx + 1, ty + 1, ICON_W - 2, 1, 0xFFFFFF);
-        fill_rect(tx + 1, ty + 1, 1, ICON_H - 2, 0xFFFFFF);
-        fill_rect(tx + 1, ty + ICON_H - 2, ICON_W - 2, 1, 0x000000);
-        fill_rect(tx + ICON_W - 2, ty + 1, 1, ICON_H - 2, 0x000000);
+        fill_rect(tx, ty, ICON_W, ICON_H, t->icon_bg);
+        draw_rect(tx, ty, ICON_W, ICON_H, t->icon_border);
+        fill_rect(tx + 1, ty + 1, ICON_W - 2, 1, t->icon_hi);
+        fill_rect(tx + 1, ty + 1, 1, ICON_H - 2, t->icon_hi);
+        fill_rect(tx + 1, ty + ICON_H - 2, ICON_W - 2, 1, t->icon_lo);
+        fill_rect(tx + ICON_W - 2, ty + 1, 1, ICON_H - 2, t->icon_lo);
         px = tx + (ICON_W - ICON_PIC_W) / 2;
         py = ty + 8;
         fill_rect(px, py, ICON_PIC_W, ICON_PIC_H, 0x1E2435);
@@ -193,8 +195,9 @@ void desktop_draw_icons(void) {
 
 static void wallpaper_draw_tree(int cx, int base_y, int s)
 {
+    const WmThemePalette *t = wm_theme();
     int i, r;
-    uint32_t greens[2] = { 0x15803Du, 0x1EA354u };
+    uint32_t greens[2] = { t->wall_tree_a, t->wall_tree_b };
     fill_rect(cx - 3 * s, base_y - 7 * s, 6 * s, 9 * s, 0x7A4A1Eu);
     for (i = 0; i < 3; i++) {
         int h = 18 * s;
@@ -216,12 +219,14 @@ static void wallpaper_draw_tree(int cx, int base_y, int s)
 }
 
 void desktop_draw_wallpaper(void) {
+    const WmThemePalette *t = wm_theme();
     int y;
+    uint32_t top, bot;
     uint32_t r0, g0, b0, r1, g1, b1;
     uint32_t d = (uint32_t)(g_fb_h - 1);
-    if (g_theme == 2) { r0 = 0x02; g0 = 0x08; b0 = 0x04; r1 = 0x00; g1 = 0x22; b1 = 0x10; }
-    else if (g_theme == 1) { r0 = 0x2A; g0 = 0x6A; b0 = 0x3A; r1 = 0x6F; g1 = 0xB8; b1 = 0x5A; }
-    else { r0 = 0x0B; g0 = 0x1B; b0 = 0x36; r1 = 0x13; g1 = 0x45; b1 = 0x66; }
+    wm_desktop_gradient(&top, &bot);
+    r0 = (top >> 16) & 0xFFu; g0 = (top >> 8) & 0xFFu; b0 = top & 0xFFu;
+    r1 = (bot >> 16) & 0xFFu; g1 = (bot >> 8) & 0xFFu; b1 = bot & 0xFFu;
     if (d == 0) d = 1;
     for (y = 0; y < g_fb_h; y++) {
         uint32_t r = r0 + (r1 - r0) * (uint32_t)y / d;
@@ -237,11 +242,11 @@ void desktop_draw_wallpaper(void) {
         int sh = g_sh > 0 ? g_sh : 600;
         int task_top = sh - 36;
         int i;
-        uint32_t hill_c = (g_theme == 2) ? 0x0D3A20u : 0xDDEEFFu;
-        uint32_t hill_hi = (g_theme == 2) ? 0x1E6B3Au : 0xFFFFFFu;
+        uint32_t hill_c = t->wall_hill;
+        uint32_t hill_hi = t->wall_hill_hi;
 
         /* garland wire + coloured bulbs along the top edge */
-        fill_rect(0, 7, sw, 1, 0x35516Bu);
+        fill_rect(0, 7, sw, 1, t->wall_wire);
         for (i = 10; i < sw - 10; i += 26) {
             uint32_t lc = ((i / 26) % 5 == 0) ? 0xFF4D6Du :
                           ((i / 26) % 5 == 1) ? 0xFFD166u :
@@ -268,8 +273,8 @@ void desktop_draw_wallpaper(void) {
         {
             const char *greet = "Happy New Year 2027!";
             int gx = sw - 12 - k_strlen(greet) * 8;
-            draw_text_t(gx, 14, greet, 0xFFE38Au, 1);
-            draw_text_t(gx + 32, 30, "NWdisketteOS v1.0", 0xB9D7F2u, 1);
+            draw_text_t(gx, 14, greet, t->wall_greet, 1);
+            draw_text_t(gx + 32, 30, "NWdisketteOS v1.0", t->wall_subgreet, 1);
         }
     }
 }
@@ -288,24 +293,25 @@ int ctx_item_at(int mx, int my) {
 }
 
 void desktop_draw_ctx_menu(void) {
+    const WmThemePalette *t = wm_theme();
     int x,y,w,h,iy,i;
     if (!g_ctx_open) return;
     x=g_ctx_x; y=g_ctx_y; w=180; h=ctx_menu_h(); iy=y+8;
-    fill_rect(x+3,y+3,w,h,0x08101A);
-    fill_rect(x,y,w,h,0xF3F5F9);
-    draw_rect(x,y,w,h,0x334155);
-    draw_bevel_edge(x+1,y+1,w-2,h-2,0xFFFFFF,0x8A95A8);
+    fill_rect(x+3,y+3,w,h,t->shadow1);
+    fill_rect(x,y,w,h,t->ctx_bg);
+    draw_rect(x,y,w,h,t->ctx_border);
+    draw_bevel_edge(x+1,y+1,w-2,h-2,t->ctx_hi,t->ctx_lo);
     for(i=0;i<4;i++){
         int hov=(g_ctx_hover==i);
-        if(hov){ fill_rect(x+4,iy,w-8,24,0x2E62B8); }
-        draw_text_t(x+12,iy+8,CTX_LBL[i],hov?0xFFFFFF:0x111827,1);
+        if(hov){ fill_rect(x+4,iy,w-8,24,t->ctx_sel); }
+        draw_text_t(x+12,iy+8,CTX_LBL[i],hov?t->ctx_sel_text:t->ctx_text,1);
         iy+=24;
     }
-    fill_rect(x+8,iy+3,w-16,1,0xA8B4C6); fill_rect(x+8,iy+4,w-16,1,0xFFFFFF); iy+=8;
+    fill_rect(x+8,iy+3,w-16,1,t->content_line); fill_rect(x+8,iy+4,w-16,1,t->ctx_hi); iy+=8;
     for(i=4;i<6;i++){
         int hov=(g_ctx_hover==i);
-        if(hov){ fill_rect(x+4,iy,w-8,24,(i==5)?0xC84A3A:0x2E62B8); }
-        draw_text_t(x+12,iy+8,CTX_LBL[i],hov?0xFFFFFF:((i==5)?0x7A1F2E:0x111827),1);
+        if(hov){ fill_rect(x+4,iy,w-8,24,(i==5)?t->ctx_danger:t->ctx_sel); }
+        draw_text_t(x+12,iy+8,CTX_LBL[i],hov?t->ctx_sel_text:((i==5)?t->ctx_danger:t->ctx_text),1);
         iy+=24;
     }
 }
@@ -476,9 +482,12 @@ static void dsnow_draw_one(int i, int sw, int h) {
     if (clip_active() && !clip_intersects_logical(x, y, 2, 2)) return;
     dsnow_save_rect(i, x, y);
     if (!dsnow_drawn[i]) return;
-    c = (i % 3 == 0) ? 0xFFFFFFu : ((i % 3 == 1) ? 0xD7ECFFu : 0xA9D4FFu);
-    fill_rect(x, y, 2, 2, c);
-    if (dsnow_speed[i] > 16) fill_rect(x + 1, y, 1, 1, 0xFFFFFFu);
+    {
+        const WmThemePalette *t = wm_theme();
+        c = (i % 3 == 0) ? t->wall_snow1 : ((i % 3 == 1) ? t->wall_snow2 : t->wall_snow3);
+        fill_rect(x, y, 2, 2, c);
+        if (dsnow_speed[i] > 16) fill_rect(x + 1, y, 1, 1, t->wall_snow1);
+    }
 }
 
 static void dsnow_render_all(void) {

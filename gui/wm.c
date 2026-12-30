@@ -34,8 +34,254 @@ uint8_t g_ss_mode = 0; /* 0 stars, 1 matrix */
 uint16_t g_ss_timeout = 20; /* seconds */
 int g_mode_changed = 0;
 int g_exit_to_menu = 0;
-int g_theme = 0; /* 0 Classic Blue, 1 XP Luna, 2 Dark Hacker */
+int g_theme = 0; /* 0 Classic, 1 Dark Night, 2 Retro Diskette */
+int g_desktop_color = -1; /* -1 = theme default, 0..5 = explicit preset */
 uint8_t g_speaker_on = 1; /* PC Speaker state */
+
+/* Desktop background presets: top/bottom gradient stops. */
+static const uint32_t g_desktop_top[6] = {
+    0x0B1B36u, 0x05070Bu, 0x4A4A2Eu, 0x07232Au, 0x2A1420u, 0x0A1F16u
+};
+static const uint32_t g_desktop_bot[6] = {
+    0x134566u, 0x1B2230u, 0x8A8560u, 0x14505Au, 0x7A3B2Eu, 0x1F4A2Eu
+};
+
+static const WmThemePalette g_theme_palettes[3] = {
+    /* 0: Classic - current light blue/silver desktop chrome */
+    {
+        .win_frame = 0xAEB8CAu, .win_frame_i = 0x9AA4B6u,
+        .title_f0 = 0x143A78u, .title_f1 = 0x2B66C4u, .title_f2 = 0x5B9CECu,
+        .title_i0 = 0x5C687Cu, .title_i1 = 0x748095u, .title_i2 = 0x8A95A8u,
+        .title_fg = 0xFFFFFFu, .title_fg_i = 0xE5E7EBu,
+        .title_gloss_f = 0xBFD8FFu, .title_gloss_i = 0x9AA6B8u,
+        .win_hi = 0xF3F6FBu, .win_lo = 0x5A6578u, .win_inset = 0x7A869Au,
+        .content_hi = 0x6E7A8Eu, .content_lo = 0xF3F6FBu,
+        .shadow1 = 0x04070Cu, .shadow2 = 0x070C14u, .shadow3 = 0x0B1320u,
+        .shadow_i1 = 0x0A0F17u, .shadow_i2 = 0x0E1622u,
+        .btn_face = 0xD8DCE6u, .btn_face_hov = 0xC9D7EEu,
+        .btn_hi = 0xFBFCFFu, .btn_hi_hov = 0xFFFFFFu,
+        .btn_lo = 0x7A869Au, .btn_lo_hov = 0x6B7280u,
+        .btn_icon = 0x1F2937u, .btn_icon_hov = 0x0F172Au,
+
+        .content_bg = 0x0F1B2Eu, .content_panel = 0x172A44u, .content_panel_alt = 0x132238u,
+        .content_text = 0xD7E0EEu, .content_dim = 0x8FA6C7u, .content_accent = 0x93C5FDu,
+        .content_border = 0x334A6Eu, .content_line = 0x2A3D58u,
+        .ctrl_face = 0xC0C0C0u, .ctrl_hi = 0xFFFFFFu, .ctrl_lo = 0x404040u, .ctrl_text = 0x101010u,
+        .ctrl_sel = 0x1D4ED8u, .ctrl_sel_border = 0x93C5FDu, .ctrl_sel_text = 0xFFFFFFu,
+
+        .panel_bg = 0xC8CEDA, .panel_hi = 0xF6F8FCu, .panel_lo = 0x6B7688u,
+        .start_btn = 0xD6DBE6u, .start_btn_open = 0xBFC7D8u,
+        .start_btn_hi = 0xFBFCFFu, .start_btn_open_hi = 0x7A869Bu,
+        .start_btn_lo = 0x6E7A8Eu, .start_btn_open_lo = 0xF4F7FBu,
+        .start_btn_text = 0x111827u,
+        .start_dot = { 0x1E40AFu, 0x3B82F6u, 0x60A5FAu, 0x1D4ED8u },
+        .task_btn = 0xDDE3EEu, .task_btn_active = 0xB9C4D8u, .task_btn_min = 0xD3D9E5u,
+        .task_hi = 0xFBFCFFu, .task_hi_active = 0x6E7A8Eu, .task_hi_min = 0xFBFCFFu,
+        .task_lo = 0x7C889Cu, .task_lo_active = 0xF4F7FBu, .task_lo_min = 0x8A95A8u,
+        .task_fg = 0x1F2937u, .task_fg_active = 0x0F172Au, .task_fg_min = 0x5B6678u,
+        .task_inner_hi = 0x8A95A8u, .task_inner_lo = 0xE8EDF6u,
+        .tray_bg = 0xC4CBD8u, .tray_hi = 0x7A869Bu, .tray_lo = 0xF4F7FBu, .tray_fg = 0x111827u,
+        .tray_hov_bg = 0xDCE3F0u, .tray_hov_border = 0x93C5FDu, .tray_bar_bg = 0xE2E8F0u,
+        .tray_online = 0x15803Du, .tray_offline = 0xB91C1Cu,
+
+        .sm_bg = 0x071B3Au, .sm_border = 0x6FA3E8u,
+        .sm_hdr_top = 0x2E6FD6u, .sm_hdr_bot = 0x1E56B8u,
+        .sm_hdr_hi = 0x8FBEFFu, .sm_hdr_lo = 0x0B2E66u,
+        .sm_left_bg = 0xF6F8FCu, .sm_right_bg = 0xD7E6F8u, .sm_sep = 0x9CB7DDu,
+        .sm_group_text = 0x1F3F6Au, .sm_text_l = 0x111827u, .sm_text_r = 0x163A66u,
+        .sm_hov = 0x2E62B8u, .sm_hov_hi = 0x3E74CCu,
+        .sm_hov_border = 0x9FC2F5u, .sm_hov_accent = 0x7DD3FCu, .sm_hov_text = 0xFFFFFFu,
+        .sm_line_l = 0xC7D5EAu, .sm_line_r = 0xAFC6E4u,
+        .sm_foot_top = 0x2D6BD0u, .sm_foot_bot = 0x1A4FA8u,
+        .sm_foot_hi = 0x7FB2F0u, .sm_foot_text = 0xE8F2FFu,
+        .sm_action = 0x2E67C5u, .sm_action_hov = 0x3F86E3u,
+        .sm_action_hi = 0xB8D6FFu, .sm_action_lo = 0x0F3E86u,
+        .sm_lock = 0x247894u, .sm_lock_hov = 0x2FA8C8u,
+        .sm_lock_hi = 0xC8F2FFu, .sm_lock_lo = 0x0B3D4Eu,
+        .sm_power = 0xC84A3Au, .sm_power_hov = 0xE05243u,
+        .sm_power_hi = 0xFFD0C8u, .sm_power_lo = 0x7A1F16u,
+
+        .ctx_bg = 0xF3F5F9u, .ctx_border = 0x334155u, .ctx_hi = 0xFFFFFFu, .ctx_lo = 0x8A95A8u,
+        .ctx_text = 0x111827u, .ctx_sel = 0x2E62B8u, .ctx_sel_text = 0xFFFFFFu, .ctx_danger = 0xC84A3Au,
+        .tip_bg = 0x0F172Au, .tip_border = 0x60A5FAu, .tip_hi = 0x93C5FDu, .tip_text = 0xE2E8F0u,
+        .icon_bg = 0x0F1B2Eu, .icon_border = 0x334A6Eu, .icon_hi = 0xFFFFFFu, .icon_lo = 0x000000u,
+        .icon_text = 0xF5F8FCu, .icon_outline = 0x06101Eu,
+        .wall_hill = 0xDDEEFFu, .wall_hill_hi = 0xFFFFFFu, .wall_wire = 0x35516Bu,
+        .wall_greet = 0xFFE38Au, .wall_subgreet = 0xB9D7F2u,
+        .wall_tree_a = 0x15803Du, .wall_tree_b = 0x1EA354u,
+        .wall_snow1 = 0xFFFFFFu, .wall_snow2 = 0xD7ECFFu, .wall_snow3 = 0xA9D4FFu
+    },
+    /* 1: Dark Night - dark graphite windows and panel */
+    {
+        .win_frame = 0x3A404Du, .win_frame_i = 0x252A33u,
+        .title_f0 = 0x151922u, .title_f1 = 0x2B3342u, .title_f2 = 0x4A566Cu,
+        .title_i0 = 0x11151Cu, .title_i1 = 0x1B202Au, .title_i2 = 0x2A303Cu,
+        .title_fg = 0xF1F5F9u, .title_fg_i = 0x94A3B8u,
+        .title_gloss_f = 0x64748Bu, .title_gloss_i = 0x3A404Du,
+        .win_hi = 0x6B7688u, .win_lo = 0x0B0E14u, .win_inset = 0x2A303Cu,
+        .content_hi = 0x11151Cu, .content_lo = 0x3A404Du,
+        .shadow1 = 0x000000u, .shadow2 = 0x020304u, .shadow3 = 0x05070Au,
+        .shadow_i1 = 0x020304u, .shadow_i2 = 0x04060Au,
+        .btn_face = 0x2A303Cu, .btn_face_hov = 0x394253u,
+        .btn_hi = 0x4B5563u, .btn_hi_hov = 0x64748Bu,
+        .btn_lo = 0x11151Cu, .btn_lo_hov = 0x0B0E14u,
+        .btn_icon = 0xE2E8F0u, .btn_icon_hov = 0xFFFFFFu,
+
+        .content_bg = 0x11151Cu, .content_panel = 0x1A212Cu, .content_panel_alt = 0x151B24u,
+        .content_text = 0xE2E8F0u, .content_dim = 0x94A3B8u, .content_accent = 0x60A5FAu,
+        .content_border = 0x3A4455u, .content_line = 0x2A303Cu,
+        .ctrl_face = 0x2A303Cu, .ctrl_hi = 0x4B5563u, .ctrl_lo = 0x11151Cu, .ctrl_text = 0xE2E8F0u,
+        .ctrl_sel = 0x2563EBu, .ctrl_sel_border = 0x93C5FDu, .ctrl_sel_text = 0xFFFFFFu,
+
+        .panel_bg = 0x161A22u, .panel_hi = 0x3A4252u, .panel_lo = 0x07090Du,
+        .start_btn = 0x232A36u, .start_btn_open = 0x2F3848u,
+        .start_btn_hi = 0x4B5563u, .start_btn_open_hi = 0x141923u,
+        .start_btn_lo = 0x0B0E14u, .start_btn_open_lo = 0x4B5563u,
+        .start_btn_text = 0xF1F5F9u,
+        .start_dot = { 0x60A5FAu, 0x3B82F6u, 0x93C5FDu, 0x2563EBu },
+        .task_btn = 0x242B36u, .task_btn_active = 0x344055u, .task_btn_min = 0x1C222Cu,
+        .task_hi = 0x3C4657u, .task_hi_active = 0x5A6880u, .task_hi_min = 0x343D4Du,
+        .task_lo = 0x0B0E14u, .task_lo_active = 0x0B0E14u, .task_lo_min = 0x0B0E14u,
+        .task_fg = 0xCBD5E1u, .task_fg_active = 0xFFFFFFu, .task_fg_min = 0x64748Bu,
+        .task_inner_hi = 0x5A6880u, .task_inner_lo = 0x1F2632u,
+        .tray_bg = 0x1D232Du, .tray_hi = 0x3A4455u, .tray_lo = 0x0B0E14u, .tray_fg = 0xE2E8F0u,
+        .tray_hov_bg = 0x2B3443u, .tray_hov_border = 0x60A5FAu, .tray_bar_bg = 0x0B0E14u,
+        .tray_online = 0x86EFACu, .tray_offline = 0xFCA5A5u,
+
+        .sm_bg = 0x0D1015u, .sm_border = 0x4B5563u,
+        .sm_hdr_top = 0x273142u, .sm_hdr_bot = 0x171D27u,
+        .sm_hdr_hi = 0x596579u, .sm_hdr_lo = 0x080B10u,
+        .sm_left_bg = 0x161B24u, .sm_right_bg = 0x11151Cu, .sm_sep = 0x2A303Cu,
+        .sm_group_text = 0x93C5FDu, .sm_text_l = 0xE2E8F0u, .sm_text_r = 0xCBD5E1u,
+        .sm_hov = 0x2B4A7Au, .sm_hov_hi = 0x365C92u,
+        .sm_hov_border = 0x60A5FAu, .sm_hov_accent = 0x38BDF8u, .sm_hov_text = 0xFFFFFFu,
+        .sm_line_l = 0x2A303Cu, .sm_line_r = 0x2A303Cu,
+        .sm_foot_top = 0x1E2633u, .sm_foot_bot = 0x11151Cu,
+        .sm_foot_hi = 0x3C4657u, .sm_foot_text = 0xE2E8F0u,
+        .sm_action = 0x284B82u, .sm_action_hov = 0x3462A8u,
+        .sm_action_hi = 0x93C5FDu, .sm_action_lo = 0x10213Du,
+        .sm_lock = 0x1F4F5Cu, .sm_lock_hov = 0x2A6B7Au,
+        .sm_lock_hi = 0x7DD3FCu, .sm_lock_lo = 0x0B2730u,
+        .sm_power = 0xA33A32u, .sm_power_hov = 0xC24A40u,
+        .sm_power_hi = 0xFFB4ACu, .sm_power_lo = 0x4A1410u,
+
+        .ctx_bg = 0x1A212Cu, .ctx_border = 0x3A4455u, .ctx_hi = 0x4B5563u, .ctx_lo = 0x0B0E14u,
+        .ctx_text = 0xE2E8F0u, .ctx_sel = 0x2563EBu, .ctx_sel_text = 0xFFFFFFu, .ctx_danger = 0xA33A32u,
+        .tip_bg = 0x11151Cu, .tip_border = 0x60A5FAu, .tip_hi = 0x93C5FDu, .tip_text = 0xE2E8F0u,
+        .icon_bg = 0x1A212Cu, .icon_border = 0x3A4455u, .icon_hi = 0x4B5563u, .icon_lo = 0x0B0E14u,
+        .icon_text = 0xE2E8F0u, .icon_outline = 0x05070Bu,
+        .wall_hill = 0x1B2230u, .wall_hill_hi = 0x2F3A4Du, .wall_wire = 0x2A303Cu,
+        .wall_greet = 0x93C5FDu, .wall_subgreet = 0x64748Bu,
+        .wall_tree_a = 0x1F5A3Au, .wall_tree_b = 0x2A7350u,
+        .wall_snow1 = 0xE2E8F0u, .wall_snow2 = 0x94A3B8u, .wall_snow3 = 0x64748Bu
+    },
+    /* 2: Retro Diskette - warm beige and olive tones */
+    {
+        .win_frame = 0xC2B893u, .win_frame_i = 0xA9A07Eu,
+        .title_f0 = 0x4E5232u, .title_f1 = 0x6F7448u, .title_f2 = 0x8F9460u,
+        .title_i0 = 0x6B674Cu, .title_i1 = 0x7E7A5Cu, .title_i2 = 0x96906Eu,
+        .title_fg = 0xFFF7DCu, .title_fg_i = 0xDDD4B4u,
+        .title_gloss_f = 0xB8BC8Eu, .title_gloss_i = 0xB0A988u,
+        .win_hi = 0xEFE7CFu, .win_lo = 0x5C583Eu, .win_inset = 0x7C7659u,
+        .content_hi = 0x5C583Eu, .content_lo = 0xEFE7CFu,
+        .shadow1 = 0x1A190Fu, .shadow2 = 0x242216u, .shadow3 = 0x2E2B1Du,
+        .shadow_i1 = 0x242216u, .shadow_i2 = 0x2E2B1Du,
+        .btn_face = 0xC8BE98u, .btn_face_hov = 0xD8CFA8u,
+        .btn_hi = 0xF5EED8u, .btn_hi_hov = 0xFFF9E8u,
+        .btn_lo = 0x7C7659u, .btn_lo_hov = 0x5C583Eu,
+        .btn_icon = 0x2B2A1Eu, .btn_icon_hov = 0x15140Du,
+
+        .content_bg = 0xCFC5A0u, .content_panel = 0xDCD3AFu, .content_panel_alt = 0xC8BE98u,
+        .content_text = 0x26251Au, .content_dim = 0x5A563Eu, .content_accent = 0x4E5232u,
+        .content_border = 0x7C7659u, .content_line = 0x9A9270u,
+        .ctrl_face = 0xC8BE98u, .ctrl_hi = 0xF5EED8u, .ctrl_lo = 0x7C7659u, .ctrl_text = 0x26251Au,
+        .ctrl_sel = 0x6F7448u, .ctrl_sel_border = 0xE8DFC0u, .ctrl_sel_text = 0xFFF7DCu,
+
+        .panel_bg = 0xB8AE8Au, .panel_hi = 0xE8DFC0u, .panel_lo = 0x5E5A3Eu,
+        .start_btn = 0xCFC49Eu, .start_btn_open = 0xAFA47Fu,
+        .start_btn_hi = 0xF5EED8u, .start_btn_open_hi = 0x5C583Eu,
+        .start_btn_lo = 0x5C583Eu, .start_btn_open_lo = 0xEFE7CFu,
+        .start_btn_text = 0x2B2A1Eu,
+        .start_dot = { 0x4E5232u, 0x6F7448u, 0x8F9460u, 0x3F4228u },
+        .task_btn = 0xCCC3A0u, .task_btn_active = 0xA69D78u, .task_btn_min = 0xC2B893u,
+        .task_hi = 0xF5EED8u, .task_hi_active = 0x5E5A3Eu, .task_hi_min = 0xEFE7CFu,
+        .task_lo = 0x7C7659u, .task_lo_active = 0xEFE7CFu, .task_lo_min = 0x7C7659u,
+        .task_fg = 0x2B2A1Eu, .task_fg_active = 0x1C1B12u, .task_fg_min = 0x5C583Eu,
+        .task_inner_hi = 0x5E5A3Eu, .task_inner_lo = 0xEFE7CFu,
+        .tray_bg = 0xC4BA92u, .tray_hi = 0xEFE7CFu, .tray_lo = 0x7C7659u, .tray_fg = 0x26251Au,
+        .tray_hov_bg = 0xD8CFA8u, .tray_hov_border = 0x6F7448u, .tray_bar_bg = 0x8A8560u,
+        .tray_online = 0x2F6B2Fu, .tray_offline = 0xA33A2Au,
+
+        .sm_bg = 0x3B3A24u, .sm_border = 0xA89F76u,
+        .sm_hdr_top = 0x6E7348u, .sm_hdr_bot = 0x4A4E30u,
+        .sm_hdr_hi = 0xB8B98Au, .sm_hdr_lo = 0x2C2D18u,
+        .sm_left_bg = 0xD8CFA8u, .sm_right_bg = 0xC4BA92u, .sm_sep = 0x8F8664u,
+        .sm_group_text = 0x3A3A22u, .sm_text_l = 0x26251Au, .sm_text_r = 0x2C2B1Cu,
+        .sm_hov = 0x6F7448u, .sm_hov_hi = 0x858A58u,
+        .sm_hov_border = 0xD8CFA8u, .sm_hov_accent = 0xE8D28Au, .sm_hov_text = 0xFFF7DCu,
+        .sm_line_l = 0x9A9270u, .sm_line_r = 0x8F8664u,
+        .sm_foot_top = 0x5C603Cu, .sm_foot_bot = 0x3F4228u,
+        .sm_foot_hi = 0xA8AC7Cu, .sm_foot_text = 0xFFF7DCu,
+        .sm_action = 0x5A603Au, .sm_action_hov = 0x72784Au,
+        .sm_action_hi = 0xC8CC9Cu, .sm_action_lo = 0x2A2C18u,
+        .sm_lock = 0x4E6A66u, .sm_lock_hov = 0x62817Cu,
+        .sm_lock_hi = 0xB8D8D0u, .sm_lock_lo = 0x243632u,
+        .sm_power = 0xA14A3Au, .sm_power_hov = 0xB95A46u,
+        .sm_power_hi = 0xFFC8B8u, .sm_power_lo = 0x4E1E16u,
+
+        .ctx_bg = 0xD8CFA8u, .ctx_border = 0x5C583Eu, .ctx_hi = 0xF5EED8u, .ctx_lo = 0x7C7659u,
+        .ctx_text = 0x26251Au, .ctx_sel = 0x6F7448u, .ctx_sel_text = 0xFFF7DCu, .ctx_danger = 0xA14A3Au,
+        .tip_bg = 0x2F2E1Eu, .tip_border = 0xD8CFA8u, .tip_hi = 0xF5EED8u, .tip_text = 0xF5EED8u,
+        .icon_bg = 0x3F4228u, .icon_border = 0xA89F76u, .icon_hi = 0xF5EED8u, .icon_lo = 0x1C1B12u,
+        .icon_text = 0xFFF7DCu, .icon_outline = 0x1C1B12u,
+        .wall_hill = 0xD8CFA8u, .wall_hill_hi = 0xF5EED8u, .wall_wire = 0x3A3A22u,
+        .wall_greet = 0xFFF0B0u, .wall_subgreet = 0xE8DFC0u,
+        .wall_tree_a = 0x4E5232u, .wall_tree_b = 0x6F7448u,
+        .wall_snow1 = 0xFFF9E8u, .wall_snow2 = 0xE8DFC0u, .wall_snow3 = 0xD8CFA8u
+    }
+};
+
+const WmThemePalette *wm_theme(void) {
+    int t = g_theme;
+    if (t < 0 || t > 2) t = 0;
+    return &g_theme_palettes[t];
+}
+
+void wm_apply_theme(void) {
+    dirty_add_full();
+}
+
+void wm_set_theme(int theme) {
+    if (theme < 0 || theme > 2) return;
+    g_theme = theme;
+    g_desktop_color = -1;
+    dirty_add_full();
+}
+
+int wm_desktop_color_count(void) { return 6; }
+
+int wm_desktop_color_index(void) {
+    if (g_desktop_color >= 0 && g_desktop_color < 6) return g_desktop_color;
+    if (g_theme >= 0 && g_theme < 3) return g_theme;
+    return 0;
+}
+
+uint32_t wm_desktop_swatch(int idx) {
+    if (idx < 0 || idx >= 6) idx = 0;
+    return g_desktop_bot[idx];
+}
+
+void wm_desktop_gradient(uint32_t *top, uint32_t *bottom) {
+    int idx = wm_desktop_color_index();
+    if (top) *top = g_desktop_top[idx];
+    if (bottom) *bottom = g_desktop_bot[idx];
+}
+
+void wm_set_desktop_color(int idx) {
+    if (idx < 0 || idx >= 6) return;
+    g_desktop_color = idx;
+    dirty_add_full();
+}
 
 int login_screen_active = 1;
 static int login_selected_user = 0; /* 0=Art, 1=Guest */
@@ -226,18 +472,19 @@ void draw_button(int x, int y, int w, int h, const char *label, uint32_t bg, uin
 }
 
 void draw_bevel_button(int x, int y, int w, int h, const char *label, int active) {
-    uint32_t face = active ? 0x1D4ED8 : 0xC0C0C0;
-    fill_rect(x, y, w, h, face);
+    const WmThemePalette *t = wm_theme();
     if (active) {
-        draw_rect(x, y, w, h, 0x93C5FD);
-        draw_text_t(x + (w - k_strlen(label) * 8) / 2, y + (h - 8) / 2, label, 0xFFFFFF, 1);
+        fill_rect(x, y, w, h, t->ctrl_sel);
+        draw_rect(x, y, w, h, t->ctrl_sel_border);
+        draw_text_t(x + (w - k_strlen(label) * 8) / 2, y + (h - 8) / 2, label, t->ctrl_sel_text, 1);
     } else {
-        fill_rect(x, y, w, 2, 0xFFFFFF);
-        fill_rect(x, y, 2, h, 0xFFFFFF);
-        fill_rect(x, y + h - 2, w, 2, 0x404040);
-        fill_rect(x + w - 2, y, 2, h, 0x404040);
+        fill_rect(x, y, w, h, t->ctrl_face);
+        fill_rect(x, y, w, 2, t->ctrl_hi);
+        fill_rect(x, y, 2, h, t->ctrl_hi);
+        fill_rect(x, y + h - 2, w, 2, t->ctrl_lo);
+        fill_rect(x + w - 2, y, 2, h, t->ctrl_lo);
         draw_rect(x, y, w, h, 0x000000);
-        draw_text_t(x + (w - k_strlen(label) * 8) / 2, y + (h - 8) / 2, label, 0x101010, 1);
+        draw_text_t(x + (w - k_strlen(label) * 8) / 2, y + (h - 8) / 2, label, t->ctrl_text, 1);
     }
 }
 
@@ -519,33 +766,27 @@ static uint32_t wm_lerp_color(uint32_t a, uint32_t b, int num, int den) {
 }
 
 void draw_window_frame(const Window *w, int idx) {
+    const WmThemePalette *t = wm_theme();
     int focused = (idx == g_focus);
-    uint32_t frame = focused ? (g_theme==2?0x1E4A2E:(g_theme==1?0x3A78D8:0xAEB8CA)) : (g_theme==2?0x16301E:(g_theme==1?0x7A96BE:0x9AA4B6));
+    uint32_t frame = focused ? t->win_frame : t->win_frame_i;
     uint32_t g0, g1, g2;
-    uint32_t title_fg = focused ? (g_theme==2?0xB7FFCF:0xFFFFFF) : (g_theme==2?0x6FAE86:0xE5E7EB);
+    uint32_t title_fg = focused ? t->title_fg : t->title_fg_i;
     uint32_t accent = app_accent(w->type);
     int xc, xm, xn, by, i, tw;
-    if (focused) {
-        if (g_theme == 2) { g0 = 0x081E10; g1 = 0x154A27; g2 = 0x216B3D; }
-        else if (g_theme == 1) { g0 = 0x123F86; g1 = 0x2F70D2; g2 = 0x6AA9F5; }
-        else { g0 = 0x143A78; g1 = 0x2B66C4; g2 = 0x5B9CEC; }
-    } else {
-        if (g_theme == 2) { g0 = 0x102418; g1 = 0x16301F; g2 = 0x1B3B26; }
-        else if (g_theme == 1) { g0 = 0x5276AC; g1 = 0x6C8CBE; g2 = 0x8CA7CF; }
-        else { g0 = 0x5C687C; g1 = 0x748095; g2 = 0x8A95A8; }
-    }
+    if (focused) { g0 = t->title_f0; g1 = t->title_f1; g2 = t->title_f2; }
+    else { g0 = t->title_i0; g1 = t->title_i1; g2 = t->title_i2; }
     /* soft layered shadow (stronger for the active window) */
     if (focused) {
-        fill_rect(w->x + 6, w->y + 7, w->w, w->h, 0x04070C);
-        fill_rect(w->x + 4, w->y + 5, w->w, w->h, 0x070C14);
-        fill_rect(w->x + 2, w->y + 3, w->w, w->h, 0x0B1320);
+        fill_rect(w->x + 6, w->y + 7, w->w, w->h, t->shadow1);
+        fill_rect(w->x + 4, w->y + 5, w->w, w->h, t->shadow2);
+        fill_rect(w->x + 2, w->y + 3, w->w, w->h, t->shadow3);
     } else {
-        fill_rect(w->x + 4, w->y + 5, w->w, w->h, 0x0A0F17);
-        fill_rect(w->x + 2, w->y + 3, w->w, w->h, 0x0E1622);
+        fill_rect(w->x + 4, w->y + 5, w->w, w->h, t->shadow_i1);
+        fill_rect(w->x + 2, w->y + 3, w->w, w->h, t->shadow_i2);
     }
     fill_rect(w->x, w->y, w->w, w->h, frame);
-    draw_bevel_edge(w->x, w->y, w->w, w->h, 0xF3F6FB, 0x5A6578);
-    draw_rect(w->x + 2, w->y + 2, w->w - 4, w->h - 4, 0x7A869A);
+    draw_bevel_edge(w->x, w->y, w->w, w->h, t->win_hi, t->win_lo);
+    draw_rect(w->x + 2, w->y + 2, w->w - 4, w->h - 4, t->win_inset);
     /* title bar: smooth three-stop horizontal gradient */
     tw = w->w - 6;
     for (i = 0; i < tw; i++) {
@@ -556,12 +797,12 @@ void draw_window_frame(const Window *w, int idx) {
         fill_rect(w->x + 3 + i, w->y + 3, 1, TITLE_H - 2, c);
     }
     /* glossy top highlight and title-bar bottom line */
-    fill_rect(w->x + 3, w->y + 3, w->w - 6, 1, focused ? 0xBFD8FF : 0x9AA6B8);
-    fill_rect(w->x + 3, w->y + TITLE_H, w->w - 6, 1, 0xF3F6FB);
+    fill_rect(w->x + 3, w->y + 3, w->w - 6, 1, focused ? t->title_gloss_f : t->title_gloss_i);
+    fill_rect(w->x + 3, w->y + TITLE_H, w->w - 6, 1, t->win_hi);
     /* app badge */
     fill_rect(w->x + 8, w->y + 7, 12, 12, accent);
-    draw_bevel_edge(w->x + 8, w->y + 7, 12, 12, 0xF8FAFC, 0x334155);
-    fill_rect(w->x + 11, w->y + 10, 6, 6, (focused ? g1 : 0x7A8699));
+    draw_bevel_edge(w->x + 8, w->y + 7, 12, 12, t->win_hi, t->content_border);
+    fill_rect(w->x + 11, w->y + 10, 6, 6, (focused ? g1 : t->win_inset));
     draw_text_n(w->x + 26, w->y + 9, win_display_title(w), (w->w - 104) / 8, title_fg, 0, 1, 1);
     /* winter touch on title bar */
     {
@@ -580,7 +821,7 @@ void draw_window_frame(const Window *w, int idx) {
         }
     }
     /* content border */
-    draw_bevel_edge(w->x + 3, w->y + TITLE_H + 1, w->w - 6, w->h - TITLE_H - 4, 0x6E7A8E, 0xF3F6FB);
+    draw_bevel_edge(w->x + 3, w->y + TITLE_H + 1, w->w - 6, w->h - TITLE_H - 4, t->content_hi, t->content_lo);
     /* window buttons */
     win_btn_rects(w, &xc, &xm, &xn, &by);
     for (i = 0; i < 3; i++) {
@@ -592,9 +833,9 @@ void draw_window_frame(const Window *w, int idx) {
             light = hov ? 0xFFB0B0 : 0xFF8A8A;
             dark = 0x7A1E1E;
         } else {
-            bg = hov ? 0xC9D7EE : 0xD8DCE6;
-            light = hov ? 0xFFFFFF : 0xFBFCFF;
-            dark = hov ? 0x6B7280 : 0x7A869A;
+            bg = hov ? t->btn_face_hov : t->btn_face;
+            light = hov ? t->btn_hi_hov : t->btn_hi;
+            dark = hov ? t->btn_lo_hov : t->btn_lo;
         }
         fill_rect(bx, by, 18, 18, bg);
         draw_bevel_edge(bx, by, 18, 18, light, dark);
@@ -616,7 +857,7 @@ void draw_window_frame(const Window *w, int idx) {
     }
     /* maximize icon */
     {
-        uint32_t ic = (g_hover_max == idx) ? 0x0F172A : 0x1F2937;
+        uint32_t ic = (g_hover_max == idx) ? t->btn_icon_hov : t->btn_icon;
         if (w->maximized) {
             draw_rect(xm + 5, by + 4, 7, 6, ic);
             draw_rect(xm + 7, by + 7, 7, 6, ic);
@@ -626,7 +867,7 @@ void draw_window_frame(const Window *w, int idx) {
         }
     }
     /* minimize icon */
-    fill_rect(xn + 5, by + 12, 8, 2, (g_hover_min == idx) ? 0x0F172A : 0x1F2937);
+    fill_rect(xn + 5, by + 12, 8, 2, (g_hover_min == idx) ? t->btn_icon_hov : t->btn_icon);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -828,6 +1069,7 @@ int start_item_at(int mx, int my) {
 }
 
 void desktop_draw_start_menu(void) {
+    const WmThemePalette *t = wm_theme();
     int x = start_menu_x(), y = start_menu_y(), w = start_menu_w(), h = start_menu_h();
     int lw = 200, rw = w - lw, rx = x + lw;
     int i, iy, by, bby, gy, body_h;
@@ -835,58 +1077,58 @@ void desktop_draw_start_menu(void) {
     uint32_t hovl, hovr, hovs;
 
     /* Soft layered drop shadow and double frame. */
-    fill_rect(x + 7, y + 8, w, h, 0x04070C);
-    fill_rect(x + 5, y + 6, w, h, 0x070D16);
-    fill_rect(x + 3, y + 4, w, h, 0x0B1420);
-    fill_rect(x, y, w, h, 0x071B3A);
-    draw_rect(x + 1, y + 1, w - 2, h - 2, 0x6FA3E8);
-    fill_rect(x + 2, y + 2, w - 4, SM_HDR_H - 2, 0x1F4F9A);
+    fill_rect(x + 7, y + 8, w, h, t->shadow1);
+    fill_rect(x + 5, y + 6, w, h, t->shadow2);
+    fill_rect(x + 3, y + 4, w, h, t->shadow3);
+    fill_rect(x, y, w, h, t->sm_bg);
+    draw_rect(x + 1, y + 1, w - 2, h - 2, t->sm_border);
+    fill_rect(x + 2, y + 2, w - 4, SM_HDR_H - 2, t->sm_hdr_top);
 
     /* Header gradient */
     for (i = 0; i < SM_HDR_H - 2; i++) {
-        uint32_t c = (i < 21) ? (0x2E6FD6 - (uint32_t)i * 0x000203u) : (0x1E56B8 - (uint32_t)(i - 21) * 0x000102u);
+        uint32_t c = wm_lerp_color(t->sm_hdr_top, t->sm_hdr_bot, i, SM_HDR_H - 3);
         fill_rect(x + 2, y + 2 + i, w - 4, 1, c);
     }
-    fill_rect(x + 2, y + 2, w - 4, 1, 0x8FBEFF);
-    fill_rect(x + 2, y + SM_HDR_H - 1, w - 4, 1, 0x0B2E66);
+    fill_rect(x + 2, y + 2, w - 4, 1, t->sm_hdr_hi);
+    fill_rect(x + 2, y + SM_HDR_H - 1, w - 4, 1, t->sm_hdr_lo);
 
     /* App logo tile */
-    fill_rect(x + 10, y + 8, 28, 28, 0xF3F6FB);
-    draw_rect(x + 10, y + 8, 28, 28, 0x0B2E66);
+    fill_rect(x + 10, y + 8, 28, 28, t->ctrl_hi);
+    draw_rect(x + 10, y + 8, 28, 28, t->sm_hdr_lo);
     fill_rect(x + 13, y + 11, 9, 9, 0xD94A3A);
     fill_rect(x + 23, y + 11, 9, 9, 0x4DAA4A);
     fill_rect(x + 13, y + 21, 9, 9, 0x3B82F6);
     fill_rect(x + 23, y + 21, 9, 9, 0xF2C14E);
-    draw_text_t(x + 46, y + 13, "NWdisketteOS v1.0", 0xFFFFFF, 1);
-    draw_text_t(x + 46, y + 25, "Floppy OS Desktop", 0xD7E8FF, 1);
+    draw_text_t(x + 46, y + 13, "NWdisketteOS v1.0", t->title_fg, 1);
+    draw_text_t(x + 46, y + 25, "Floppy OS Desktop", t->title_gloss_f, 1);
 
     /* Body columns */
     body_h = h - SM_HDR_H - SM_FOOT_H - 2;
-    fill_rect(x + 2, y + SM_HDR_H, lw - 2, body_h, 0xF6F8FC);
-    fill_rect(rx, y + SM_HDR_H, rw - 2, body_h, 0xD7E6F8);
-    fill_rect(rx - 1, y + SM_HDR_H, 1, body_h, 0x9CB7DD);
+    fill_rect(x + 2, y + SM_HDR_H, lw - 2, body_h, t->sm_left_bg);
+    fill_rect(rx, y + SM_HDR_H, rw - 2, body_h, t->sm_right_bg);
+    fill_rect(rx - 1, y + SM_HDR_H, 1, body_h, t->sm_sep);
 
     /* Group headings */
     gy = y + SM_HDR_H + SM_PAD;
-    fill_rect(x + 12, gy + 4, 3, 8, 0x3B82F6);
-    draw_text_t(x + 19, gy + 4, "Programs", 0x1F3F6A, 1);
-    fill_rect(x + 10, gy + 15, lw - 20, 1, 0xC7D5EA);
-    fill_rect(rx + 12, gy + 4, 3, 8, 0x2563EB);
-    draw_text_t(rx + 19, gy + 4, "System", 0x1F3F6A, 1);
-    fill_rect(rx + 10, gy + 15, rw - 20, 1, 0xAFC6E4);
+    fill_rect(x + 12, gy + 4, 3, 8, t->sm_hov_accent);
+    draw_text_t(x + 19, gy + 4, "Programs", t->sm_group_text, 1);
+    fill_rect(x + 10, gy + 15, lw - 20, 1, t->sm_line_l);
+    fill_rect(rx + 12, gy + 4, 3, 8, t->sm_hov_accent);
+    draw_text_t(rx + 19, gy + 4, "System", t->sm_group_text, 1);
+    fill_rect(rx + 10, gy + 15, rw - 20, 1, t->sm_line_r);
 
     /* Programs column */
     iy = y + SM_HDR_H + SM_PAD + SM_GRP_H;
     for (i = 0; i < SM_L; i++) {
         int hov = (g_start_hover == i);
         if (hov) {
-            fill_rect(x + 6, iy, lw - 12, 26, 0x2E62B8);
-            fill_rect(x + 6, iy, lw - 12, 12, 0x3E74CC);
-            draw_rect(x + 6, iy, lw - 12, 26, 0x9FC2F5);
-            fill_rect(x + 6, iy, 3, 26, 0x7DD3FC);
+            fill_rect(x + 6, iy, lw - 12, 26, t->sm_hov);
+            fill_rect(x + 6, iy, lw - 12, 12, t->sm_hov_hi);
+            draw_rect(x + 6, iy, lw - 12, 26, t->sm_hov_border);
+            fill_rect(x + 6, iy, 3, 26, t->sm_hov_accent);
         }
         draw_start_icon(i, x + 14, iy + 5, hov);
-        draw_text_t(x + 38, iy + 9, SM_L_LBL[i], hov ? 0xFFFFFF : 0x111827, 1);
+        draw_text_t(x + 38, iy + 9, SM_L_LBL[i], hov ? t->sm_hov_text : t->sm_text_l, 1);
         iy += SM_ROW_H;
     }
 
@@ -896,26 +1138,25 @@ void desktop_draw_start_menu(void) {
         int idx = SM_L + i;
         int hov = (g_start_hover == idx);
         if (hov) {
-            fill_rect(rx + 6, iy, rw - 12, 26, 0x3A7AD6);
-            fill_rect(rx + 6, iy, rw - 12, 12, 0x4E8BE0);
-            draw_rect(rx + 6, iy, rw - 12, 26, 0xB7D6FF);
-            fill_rect(rx + 6, iy, 3, 26, 0x93C5FD);
+            fill_rect(rx + 6, iy, rw - 12, 26, t->sm_hov);
+            fill_rect(rx + 6, iy, rw - 12, 12, t->sm_hov_hi);
+            draw_rect(rx + 6, iy, rw - 12, 26, t->sm_hov_border);
+            fill_rect(rx + 6, iy, 3, 26, t->sm_hov_accent);
         }
         draw_start_icon(idx, rx + 14, iy + 5, hov);
-        draw_text_t(rx + 38, iy + 9, SM_R_LBL[i], hov ? 0xFFFFFF : 0x163A66, 1);
+        draw_text_t(rx + 38, iy + 9, SM_R_LBL[i], hov ? t->sm_hov_text : t->sm_text_r, 1);
         iy += SM_ROW_H;
     }
 
     /* Power group footer */
     by = y + h - SM_FOOT_H;
     for (i = 0; i < SM_FOOT_H; i++) {
-        uint32_t c = (i < 28) ? (0x2D6BD0 - (uint32_t)i * 0x000101u)
-                              : (0x1A4FA8 - (uint32_t)(i - 28) * 0x000101u);
+        uint32_t c = wm_lerp_color(t->sm_foot_top, t->sm_foot_bot, i, SM_FOOT_H - 1);
         fill_rect(x + 2, by + i, w - 4, 1, c);
     }
-    fill_rect(x + 2, by, w - 4, 1, 0x7FB2F0);
-    fill_rect(x + 12, by + 10, 3, 8, 0xFDE047);
-    draw_text_t(x + 19, by + 10, "Power", 0xE8F2FF, 1);
+    fill_rect(x + 2, by, w - 4, 1, t->sm_foot_hi);
+    fill_rect(x + 12, by + 10, 3, 8, t->sm_hov_accent);
+    draw_text_t(x + 19, by + 10, "Power", t->sm_foot_text, 1);
 
     bby = by + 22;
     sb = x + w - 10 - 112;
@@ -925,53 +1166,56 @@ void desktop_draw_start_menu(void) {
     hovr = (g_start_hover == SM_L + SM_R);
     hovs = (g_start_hover == SM_L + SM_R + 1);
 
-    fill_rect(lb, bby, 78, 28, hovl ? 0x2FA8C8 : 0x247894);
-    draw_bevel_edge(lb, bby, 78, 28, 0xC8F2FF, 0x0B3D4E);
-    if (hovl) draw_rect(lb + 1, bby + 1, 76, 26, 0xE0FAFF);
+    fill_rect(lb, bby, 78, 28, hovl ? t->sm_lock_hov : t->sm_lock);
+    draw_bevel_edge(lb, bby, 78, 28, t->sm_lock_hi, t->sm_lock_lo);
+    if (hovl) draw_rect(lb + 1, bby + 1, 76, 26, t->sm_hov_border);
     draw_start_icon(15, lb + 6, bby + 6, hovl);
-    draw_text_t(lb + 26, bby + 10, "Lock", 0xFFFFFF, 1);
+    draw_text_t(lb + 26, bby + 10, "Lock", t->sm_hov_text, 1);
 
-    fill_rect(rb, bby, 104, 28, hovr ? 0x3F86E3 : 0x2E67C5);
-    draw_bevel_edge(rb, bby, 104, 28, 0xB8D6FF, 0x0F3E86);
-    if (hovr) draw_rect(rb + 1, bby + 1, 102, 26, 0xE0F2FF);
+    fill_rect(rb, bby, 104, 28, hovr ? t->sm_action_hov : t->sm_action);
+    draw_bevel_edge(rb, bby, 104, 28, t->sm_action_hi, t->sm_action_lo);
+    if (hovr) draw_rect(rb + 1, bby + 1, 102, 26, t->sm_hov_border);
     draw_start_icon(16, rb + 6, bby + 6, hovr);
-    draw_text_t(rb + 26, bby + 10, "Reboot", 0xFFFFFF, 1);
+    draw_text_t(rb + 26, bby + 10, "Reboot", t->sm_hov_text, 1);
 
-    fill_rect(sb, bby, 112, 28, hovs ? 0xE05243 : 0xC84A3A);
-    draw_bevel_edge(sb, bby, 112, 28, 0xFFD0C8, 0x7A1F16);
-    if (hovs) draw_rect(sb + 1, bby + 1, 110, 26, 0xFFE3DE);
+    fill_rect(sb, bby, 112, 28, hovs ? t->sm_power_hov : t->sm_power);
+    draw_bevel_edge(sb, bby, 112, 28, t->sm_power_hi, t->sm_power_lo);
+    if (hovs) draw_rect(sb + 1, bby + 1, 110, 26, t->sm_power_hi);
     draw_start_icon(17, sb + 6, bby + 6, hovs);
-    draw_text_t(sb + 26, bby + 10, "Power Off", 0xFFFFFF, 1);
+    draw_text_t(sb + 26, bby + 10, "Power Off", t->sm_hov_text, 1);
 }
 
 static void draw_net_icon(int x, int y, int online) {
-    fill_rect(x, y, 16, 16, 0x0F172A);
-    draw_rect(x, y, 16, 16, 0x60A5FA);
-    draw_rect(x + 3, y + 2, 10, 12, 0x93C5FD);
-    fill_rect(x + 7, y + 2, 2, 12, 0x60A5FA);
-    fill_rect(x + 3, y + 7, 10, 2, 0x60A5FA);
-    fill_rect(x + 10, y + 10, 6, 6, 0x0F172A);
-    fill_rect(x + 11, y + 11, 4, 4, online ? 0x22C55E : 0xEF4444);
+    const WmThemePalette *t = wm_theme();
+    fill_rect(x, y, 16, 16, t->tray_bar_bg);
+    draw_rect(x, y, 16, 16, t->tray_hov_border);
+    draw_rect(x + 3, y + 2, 10, 12, t->content_accent);
+    fill_rect(x + 7, y + 2, 2, 12, t->tray_hov_border);
+    fill_rect(x + 3, y + 7, 10, 2, t->tray_hov_border);
+    fill_rect(x + 10, y + 10, 6, 6, t->tray_bar_bg);
+    fill_rect(x + 11, y + 11, 4, 4, online ? t->tray_online : 0xEF4444u);
 }
 
 static void draw_mem_icon(int x, int y, uint32_t pct) {
+    const WmThemePalette *t = wm_theme();
     uint32_t led = (pct >= 85u) ? 0xEF4444u : ((pct >= 60u) ? 0xF59E0Bu : 0x22C55Eu);
-    fill_rect(x, y, 16, 16, 0x0F172A);
-    draw_rect(x, y, 16, 16, 0x94A3B8);
-    fill_rect(x + 4, y + 4, 8, 8, 0x334155);
+    fill_rect(x, y, 16, 16, t->tray_bar_bg);
+    draw_rect(x, y, 16, 16, t->tray_hi);
+    fill_rect(x + 4, y + 4, 8, 8, t->content_border);
     fill_rect(x + 6, y + 6, 4, 4, led);
-    fill_rect(x + 5, y + 1, 2, 2, 0xCBD5E1);
-    fill_rect(x + 9, y + 1, 2, 2, 0xCBD5E1);
-    fill_rect(x + 5, y + 13, 2, 2, 0xCBD5E1);
-    fill_rect(x + 9, y + 13, 2, 2, 0xCBD5E1);
+    fill_rect(x + 5, y + 1, 2, 2, t->tray_hi);
+    fill_rect(x + 9, y + 1, 2, 2, t->tray_hi);
+    fill_rect(x + 5, y + 13, 2, 2, t->tray_hi);
+    fill_rect(x + 9, y + 13, 2, 2, t->tray_hi);
 }
 
 static void draw_clock_icon(int x, int y) {
-    fill_rect(x, y, 16, 16, 0x0F172A);
-    draw_rect(x, y, 16, 16, 0x60A5FA);
-    draw_rect(x + 3, y + 3, 10, 10, 0x93C5FD);
-    fill_rect(x + 7, y + 4, 2, 5, 0xF8FAFC);
-    fill_rect(x + 7, y + 7, 4, 2, 0x34D399);
+    const WmThemePalette *t = wm_theme();
+    fill_rect(x, y, 16, 16, t->tray_bar_bg);
+    draw_rect(x, y, 16, 16, t->tray_hov_border);
+    draw_rect(x + 3, y + 3, 10, 10, t->content_accent);
+    fill_rect(x + 7, y + 4, 2, 5, t->tray_fg);
+    fill_rect(x + 7, y + 7, 4, 2, 0x34D399u);
 }
 
 int taskbar_tray_x(void) { return g_sw - TRAY_W; }
@@ -1341,28 +1585,29 @@ void login_draw_and_handle(void) {
 }
 
 void desktop_draw_taskbar(void) {
+    const WmThemePalette *t = wm_theme();
     int w = g_sw, h = g_sh, ty = h - 36, i;
     int tray_x = taskbar_tray_x();
-    uint32_t panel = (g_theme==2)?0x0A1410:(g_theme==1?0x245DCC:0xC8CEDA);
-    uint32_t p_hi = (g_theme==2)?0x1E3A28:(g_theme==1?0x4D8AF0:0xF6F8FC);
-    uint32_t p_lo = (g_theme==2)?0x06100A:(g_theme==1?0x153A8A:0x6B7688);
+    uint32_t panel = t->panel_bg;
+    uint32_t p_hi = t->panel_hi;
+    uint32_t p_lo = t->panel_lo;
     /* full-width panel to right edge */
     fill_rect(0, ty, w, 36, panel);
     fill_rect(0, ty, w, 1, p_hi);
     fill_rect(0, ty + 1, w, 1, panel);
     fill_rect(0, h - 1, w, 1, p_lo);
     {
-        uint32_t bg = g_start_open ? ((g_theme==2)?0x12301C:(g_theme==1?0x2E8B3A:0xBFC7D8)) : ((g_theme==2)?0x163A22:(g_theme==1?0x3FA84A:0xD6DBE6));
-        uint32_t light = g_start_open ? ((g_theme==2)?0x0A1A10:(g_theme==1?0x1E6A2A:0x7A869B)) : ((g_theme==2)?0x2E6A3A:(g_theme==1?0x8BE08A:0xFBFCFF));
-        uint32_t dark = g_start_open ? ((g_theme==2)?0x2A5A36:(g_theme==1?0x8BE08A:0xF4F7FB)) : ((g_theme==2)?0x08120C:(g_theme==1?0x1E5A28:0x6E7A8E));
+        uint32_t bg = g_start_open ? t->start_btn_open : t->start_btn;
+        uint32_t light = g_start_open ? t->start_btn_open_hi : t->start_btn_hi;
+        uint32_t dark = g_start_open ? t->start_btn_open_lo : t->start_btn_lo;
         fill_rect(8, ty + 6, 54, 24, bg);
         draw_bevel_edge(8, ty + 6, 54, 24, light, dark);
         draw_bevel_edge(9, ty + 7, 52, 22, g_start_open ? dark : light, g_start_open ? light : dark);
-        fill_rect(12, ty + 11, 4, 4, (g_theme==2)?0x00CC66:0x1E40AF);
-        fill_rect(17, ty + 11, 4, 4, (g_theme==2)?0x00AA55:0x3B82F6);
-        fill_rect(12, ty + 16, 4, 4, (g_theme==2)?0x55FF99:0x60A5FA);
-        fill_rect(17, ty + 16, 4, 4, (g_theme==2)?0x00FF88:0x1D4ED8);
-        draw_text_t(24, ty + 14, "Start", (g_theme==0)?0x111827:0xFFFFFF, 1);
+        fill_rect(12, ty + 11, 4, 4, t->start_dot[0]);
+        fill_rect(17, ty + 11, 4, 4, t->start_dot[1]);
+        fill_rect(12, ty + 16, 4, 4, t->start_dot[2]);
+        fill_rect(17, ty + 16, 4, 4, t->start_dot[3]);
+        draw_text_t(24, ty + 14, "Start", t->start_btn_text, 1);
     }
     for (i = 0; i < g_win_count; i++) {
         int bx, bw, active, minimized, maxc;
@@ -1373,47 +1618,47 @@ void desktop_draw_taskbar(void) {
         if (bx + bw > tray_x - 6) continue;
         active = (i == g_focus) && !g_windows[i].minimized;
         minimized = g_windows[i].minimized;
-        if (g_theme==2) {
-            if (active) { bg=0x163822; light=0x08120C; dark=0x2E6A3A; }
-            else if (minimized) { bg=0x0E1E16; light=0x1E3A28; dark=0x08120C; }
-            else { bg=0x12261A; light=0x1E3A28; dark=0x08120C; }
-            fg = active ? 0xB7FFCF : (minimized ? 0x4F8A66 : 0x7FE0A8);
-        } else if (g_theme==1) {
-            if (active) { bg=0x2F6FE0; light=0x174A9A; dark=0x8FC0FF; }
-            else if (minimized) { bg=0x3A73C8; light=0x8FC0FF; dark=0x174A9A; }
-            else { bg=0x2D66C8; light=0x7FB5FF; dark=0x174A9A; }
-            fg = 0xFFFFFF;
+        if (active) {
+            bg = t->task_btn_active;
+            light = t->task_hi_active;
+            dark = t->task_lo_active;
+            fg = t->task_fg_active;
+        } else if (minimized) {
+            bg = t->task_btn_min;
+            light = t->task_hi_min;
+            dark = t->task_lo_min;
+            fg = t->task_fg_min;
         } else {
-            if (active) { bg = 0xB9C4D8; light = 0x6E7A8E; dark = 0xF4F7FB; }
-            else if (minimized) { bg = 0xD3D9E5; light = 0xFBFCFF; dark = 0x8A95A8; }
-            else { bg = 0xDDE3EE; light = 0xFBFCFF; dark = 0x7C889C; }
-            fg = active ? 0x0F172A : (minimized ? 0x5B6678 : 0x1F2937);
+            bg = t->task_btn;
+            light = t->task_hi;
+            dark = t->task_lo;
+            fg = t->task_fg;
         }
         maxc = (bw - 22) / 8; if (maxc > 16) maxc = 16; if (maxc < 1) maxc = 1;
         k_strncpy(tbuf, win_display_title(&g_windows[i]), maxc + 1);
         fill_rect(bx, ty + 6, bw, 24, bg);
         draw_bevel_edge(bx, ty + 6, bw, 24, light, dark);
         if (active) {
-            draw_bevel_edge(bx + 1, ty + 7, bw - 2, 22, 0x8A95A8, 0xE8EDF6);
+            draw_bevel_edge(bx + 1, ty + 7, bw - 2, 22, t->task_inner_hi, t->task_inner_lo);
             fill_rect(bx + 3, ty + 8, 3, 20, app_accent(g_windows[i].type));
         } else {
-            fill_rect(bx + 3, ty + 9, 3, 18, minimized ? 0x8A95A8 : app_accent(g_windows[i].type));
+            fill_rect(bx + 3, ty + 9, 3, 18, minimized ? t->task_fg_min : app_accent(g_windows[i].type));
         }
-        if (minimized) { fill_rect(bx + bw - 10, ty + 24, 4, 2, 0x6B7280); }
+        if (minimized) { fill_rect(bx + bw - 10, ty + 24, 4, 2, t->task_fg_min); }
         draw_text_t(bx + 10, ty + 14, tbuf, fg, 1);
     }
     {
         int tx = tray_x;
-        uint32_t tbg = (g_theme==2)?0x0E1E16:(g_theme==1?0x1D57B8:0xC4CBD8);
-        uint32_t tfg = (g_theme==2)?0x7FE0A8:(g_theme==1?0xFFFFFF:0x111827);
-        uint32_t hov_bg = (g_theme==2)?0x1A3326:(g_theme==1?0x2A6BD8:0xDCE3F0);
+        uint32_t tbg = t->tray_bg;
+        uint32_t tfg = t->tray_fg;
+        uint32_t hov_bg = t->tray_hov_bg;
         int tray_w = w - tx; /* extend to right edge */
         int netx = tx + 4, memx = tx + 88, langx = tx + 172, clkx = tx + 202;
         int online = net_ready();
         uint32_t mem_total = 0, mem_used = 0, mem_free = 0;
         uint32_t mem_uk, mem_tk, mem_pct;
-        uint32_t net_fg = online ? ((g_theme==0)?0x15803D:0x86EFAC) : ((g_theme==0)?0xB91C1C:0xFCA5A5);
-        uint32_t bar_col, bar_bg = (g_theme==0)?0xE2E8F0:0x0A1410;
+        uint32_t net_fg = online ? t->tray_online : t->tray_offline;
+        uint32_t bar_col, bar_bg = t->tray_bar_bg;
 
         kmem_stats(&mem_total, &mem_used, &mem_free);
         mem_uk = mem_used / 1024u;
@@ -1424,17 +1669,17 @@ void desktop_draw_taskbar(void) {
         bar_col = (mem_pct >= 85u) ? 0xEF4444u : ((mem_pct >= 60u) ? 0xF59E0Bu : 0x22C55Eu);
 
         fill_rect(tx, ty + 4, tray_w, 28, tbg);
-        draw_bevel_edge(tx, ty + 4, tray_w, 28, (g_theme==0)?0x7A869B:0x0A1A2A, (g_theme==0)?0xF4F7FB:0x6FA8FF);
+        draw_bevel_edge(tx, ty + 4, tray_w, 28, t->tray_hi, t->tray_lo);
 
         /* Network status widget */
-        if (g_tray_hover == 0) { fill_rect(netx, ty + 6, 82, 24, hov_bg); draw_rect(netx, ty + 6, 82, 24, 0x93C5FD); }
+        if (g_tray_hover == 0) { fill_rect(netx, ty + 6, 82, 24, hov_bg); draw_rect(netx, ty + 6, 82, 24, t->tray_hov_border); }
         draw_net_icon(netx + 4, ty + 8, online);
         draw_text_t(netx + 24, ty + 14, online ? "ONLINE" : "OFFLINE", net_fg, 1);
 
         /* Memory usage widget */
-        if (g_tray_hover == 1) { fill_rect(memx, ty + 6, 82, 24, hov_bg); draw_rect(memx, ty + 6, 82, 24, 0x93C5FD); }
+        if (g_tray_hover == 1) { fill_rect(memx, ty + 6, 82, 24, hov_bg); draw_rect(memx, ty + 6, 82, 24, t->tray_hov_border); }
         draw_mem_icon(memx + 3, ty + 8, mem_pct);
-        draw_progress_bar(memx + 21, ty + 13, 24, 10, (int)mem_pct, bar_col, bar_bg, 0x64748B);
+        draw_progress_bar(memx + 21, ty + 13, 24, 10, (int)mem_pct, bar_col, bar_bg, t->content_border);
         {
             char pbuf[8];
             pbuf[0] = 0;
@@ -1444,11 +1689,11 @@ void desktop_draw_taskbar(void) {
         }
 
         /* Keyboard layout toggle */
-        if (g_tray_hover == 2) { fill_rect(langx, ty + 6, 28, 24, hov_bg); draw_rect(langx, ty + 6, 28, 24, 0x93C5FD); }
+        if (g_tray_hover == 2) { fill_rect(langx, ty + 6, 28, 24, hov_bg); draw_rect(langx, ty + 6, 28, 24, t->tray_hov_border); }
         draw_text_t(langx + 6, ty + 14, g_kbd_layout ? "RU" : "EN", tfg, 1);
 
         /* Digital clock widget */
-        if (g_tray_hover == 3) { fill_rect(clkx, ty + 6, 86, 24, hov_bg); draw_rect(clkx, ty + 6, 86, 24, 0x93C5FD); }
+        if (g_tray_hover == 3) { fill_rect(clkx, ty + 6, 86, 24, hov_bg); draw_rect(clkx, ty + 6, 86, 24, t->tray_hov_border); }
         draw_clock_icon(clkx + 4, ty + 8);
         draw_text_t(clkx + 22, ty + 14, g_clock_str, tfg, 1);
 
@@ -1493,11 +1738,11 @@ void desktop_draw_taskbar(void) {
             tipy = ty - 26;
             if (tipx < 4) tipx = 4;
             if (tipx + tw > w - 4) tipx = w - 4 - tw;
-            fill_rect(tipx + 2, tipy + 2, tw, th, 0x05080E);
-            fill_rect(tipx, tipy, tw, th, 0x0F172A);
-            draw_rect(tipx, tipy, tw, th, 0x60A5FA);
-            fill_rect(tipx + 1, tipy + 1, tw - 2, 1, 0x93C5FD);
-            draw_text_t(tipx + 6, tipy + 6, tip, 0xE2E8F0, 1);
+            fill_rect(tipx + 2, tipy + 2, tw, th, t->shadow1);
+            fill_rect(tipx, tipy, tw, th, t->tip_bg);
+            draw_rect(tipx, tipy, tw, th, t->tip_border);
+            fill_rect(tipx + 1, tipy + 1, tw - 2, 1, t->tip_hi);
+            draw_text_t(tipx + 6, tipy + 6, tip, t->tip_text, 1);
         }
     }
 }

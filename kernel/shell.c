@@ -1131,8 +1131,8 @@ void term_exec_str(const char *input, int from_script) {
             }
         }
     } else if (k_streq(cmd, "theme")) {
-        g_theme = (g_theme + 1) % 3;
-        term_put(g_theme==0?"Theme: Blue":(g_theme==1?"Theme: XP Luna":"Theme: Hacker"), TC_CYAN);
+        wm_set_theme((g_theme + 1) % 3);
+        term_put(g_theme==0?"Theme: Classic":(g_theme==1?"Theme: Dark Night":"Theme: Retro Diskette"), TC_CYAN);
     } else if (k_streq(cmd, "load")) {
         term_put("System load average not yet implemented (would require scheduler)", TC_AMBER);
     } else if (k_streq(cmd, "beep")) {

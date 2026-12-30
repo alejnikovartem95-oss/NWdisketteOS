@@ -17,6 +17,7 @@ int config_save(void){
     buf[7]=(uint8_t)(g_ss_timeout&0xFF); buf[8]=(uint8_t)(g_ss_timeout>>8);
     buf[9]=(uint8_t)g_speaker_on;
     buf[10]=(uint8_t)(g_kbd_layout ? 1 : 0);
+    buf[11]=(uint8_t)(g_desktop_color + 1); /* 0 = theme default, 1..6 = preset */
     if(!g_fdc_ok) return 0;
     return fdc_write_lba(CFG_LBA, buf, 1);
 }
@@ -32,6 +33,7 @@ int config_load(void){
     if(g_ss_timeout<10 || g_ss_timeout>600) g_ss_timeout=20;
     g_speaker_on = buf[9];
     if(buf[4]>=2 && buf[10]<=1) g_kbd_layout = buf[10];
+    if(buf[11]<=6) g_desktop_color = (int)buf[11] - 1;
     return 1;
 }
 
@@ -50,7 +52,7 @@ static void theme_btn_rect(const Window *w, int i, int *bx, int *by, int *bw, in
 
 void draw_display(const Window *w) {
     int x0 = w->x + 1, y0 = w->y + TITLE_H, iw = w->w - 2, ih = w->h - TITLE_H - 1;
-    int i; char out[72]; static const char *tn[3] = { "Blue", "Luna", "Hacker" };
+    int i; char out[72]; static const char *tn[3] = { "Classic", "Dark Night", "Retro Diskette" };
     fill_rect(x0, y0, iw, ih, 0x0F1B2E);
     out[0]=0; k_append(out,"Mode "); k_append_uint(out,(uint32_t)g_fb_w); k_append_ch(out,'x'); k_append_uint(out,(uint32_t)g_fb_h);
     k_append(out,"  UI "); k_append_uint(out,(uint32_t)g_sw); k_append_ch(out,'x'); k_append_uint(out,(uint32_t)g_sh);
@@ -86,7 +88,7 @@ void handle_display_click(Window *w, int mx, int my) {
         else k_strcpy(g_display_msg,"Failed");
         return;
     }
-    for(i=0;i<3;i++){ int bx,by,bw,bh; theme_btn_rect(w,i,&bx,&by,&bw,&bh); if(!point_in_rect(mx,my,bx,by,bw,bh)) continue; g_theme=i; k_strcpy(g_display_msg, i==0?"Blue":(i==1?"Luna":"Hacker")); return; }
+    for(i=0;i<3;i++){ int bx,by,bw,bh; theme_btn_rect(w,i,&bx,&by,&bw,&bh); if(!point_in_rect(mx,my,bx,by,bw,bh)) continue; wm_set_theme(i); k_strcpy(g_display_msg, i==0?"Classic":(i==1?"Dark Night":"Retro Diskette")); return; }
     if(point_in_rect(mx,my,x0+220,y0+200,50,24)){ g_ss_timeout=20; k_strcpy(g_display_msg,"SS 20s"); return; }
     if(point_in_rect(mx,my,x0+276,y0+200,50,24)){ g_ss_timeout=60; k_strcpy(g_display_msg,"SS 60s"); return; }
     /* PC Speaker toggle */

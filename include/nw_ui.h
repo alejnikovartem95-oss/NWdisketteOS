@@ -23,6 +23,75 @@
 #define TC_BAR    0x111827u
 #define TC_ECHO   0xFFFFFFFEu /* special: green prompt + white command */
 
+/* Global UI theme palette. Theme 0 = Classic, 1 = Dark Night, 2 = Retro Diskette. */
+typedef struct {
+    /* Window frame and title bar */
+    uint32_t win_frame, win_frame_i;
+    uint32_t title_f0, title_f1, title_f2;
+    uint32_t title_i0, title_i1, title_i2;
+    uint32_t title_fg, title_fg_i;
+    uint32_t title_gloss_f, title_gloss_i;
+    uint32_t win_hi, win_lo, win_inset;
+    uint32_t content_hi, content_lo;
+    uint32_t shadow1, shadow2, shadow3, shadow_i1, shadow_i2;
+    uint32_t btn_face, btn_face_hov;
+    uint32_t btn_hi, btn_hi_hov;
+    uint32_t btn_lo, btn_lo_hov;
+    uint32_t btn_icon, btn_icon_hov;
+
+    /* Shared content/controls */
+    uint32_t content_bg, content_panel, content_panel_alt;
+    uint32_t content_text, content_dim, content_accent;
+    uint32_t content_border, content_line;
+    uint32_t ctrl_face, ctrl_hi, ctrl_lo, ctrl_text;
+    uint32_t ctrl_sel, ctrl_sel_border, ctrl_sel_text;
+
+    /* Taskbar and tray */
+    uint32_t panel_bg, panel_hi, panel_lo;
+    uint32_t start_btn, start_btn_open;
+    uint32_t start_btn_hi, start_btn_open_hi;
+    uint32_t start_btn_lo, start_btn_open_lo;
+    uint32_t start_btn_text;
+    uint32_t start_dot[4];
+    uint32_t task_btn, task_btn_active, task_btn_min;
+    uint32_t task_hi, task_hi_active, task_hi_min;
+    uint32_t task_lo, task_lo_active, task_lo_min;
+    uint32_t task_fg, task_fg_active, task_fg_min;
+    uint32_t task_inner_hi, task_inner_lo;
+    uint32_t tray_bg, tray_hi, tray_lo, tray_fg;
+    uint32_t tray_hov_bg, tray_hov_border, tray_bar_bg;
+    uint32_t tray_online, tray_offline;
+
+    /* Start menu */
+    uint32_t sm_bg, sm_border;
+    uint32_t sm_hdr_top, sm_hdr_bot, sm_hdr_hi, sm_hdr_lo;
+    uint32_t sm_left_bg, sm_right_bg, sm_sep;
+    uint32_t sm_group_text, sm_text_l, sm_text_r;
+    uint32_t sm_hov, sm_hov_hi, sm_hov_border, sm_hov_accent, sm_hov_text;
+    uint32_t sm_line_l, sm_line_r;
+    uint32_t sm_foot_top, sm_foot_bot, sm_foot_hi, sm_foot_text;
+    uint32_t sm_action, sm_action_hov, sm_action_hi, sm_action_lo;
+    uint32_t sm_lock, sm_lock_hov, sm_lock_hi, sm_lock_lo;
+    uint32_t sm_power, sm_power_hov, sm_power_hi, sm_power_lo;
+
+    /* Context menu, tooltip and desktop */
+    uint32_t ctx_bg, ctx_border, ctx_hi, ctx_lo, ctx_text, ctx_sel, ctx_sel_text, ctx_danger;
+    uint32_t tip_bg, tip_border, tip_hi, tip_text;
+    uint32_t icon_bg, icon_border, icon_hi, icon_lo, icon_text, icon_outline;
+    uint32_t wall_hill, wall_hill_hi, wall_wire, wall_greet, wall_subgreet;
+    uint32_t wall_tree_a, wall_tree_b, wall_snow1, wall_snow2, wall_snow3;
+} WmThemePalette;
+
+const WmThemePalette *wm_theme(void);
+void wm_apply_theme(void);
+void wm_set_theme(int theme);
+int wm_desktop_color_count(void);
+int wm_desktop_color_index(void);
+uint32_t wm_desktop_swatch(int idx);
+void wm_desktop_gradient(uint32_t *top, uint32_t *bottom);
+void wm_set_desktop_color(int idx);
+extern int g_desktop_color;
+
 /* Window manager and desktop state */
 extern Window g_windows[MAX_WINDOWS];
 extern int g_win_count;
