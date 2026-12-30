@@ -1,156 +1,100 @@
-# NWdisketteOS v1.0 (New Year Edition)
+# 💾 NWdisketteOS v1.0
 
-**RU / EN**
+**NWdisketteOS** — самописная 32-битная графическая операционная система на C и x86 Assembly, полностью умещающаяся на одну стандартную дискету **1.44 МБ (2880 секторов)** и способная работать даже на старом железе со **128 МБ ОЗУ** и процессором уровня **Pentium II**.
 
----
-
-## Описание (RU)
-
-**NWdisketteOS** — это хобби-операционная система для архитектуры **x86 (32-bit)**, написанная на **C и NASM**.  
-Система загружается с образа дискеты **1.44 МБ**, ядро занимает примерно **~150 КБ**, работает в защищённом режиме и рассчитана на **512 МБ ОЗУ**.
-
-### Ключевые возможности
-- **Настоящий POST-экран** перед GUI (PIT/heap/видео/PS-2/FDC/NWFS/ATA/PCI/NIC/USB) и загрузочное меню.
-- **Варианты Blue Screen of Death** с кодом, исключением/EIP/регистрами и подсказкой по восстановлению (`EXCEPTION`, `PANIC`, `MEMORY`, `STORAGE`, `BOOT`, `NETWORK`, `GUI`, `UNKNOWN`).
-- **Экран входа пользователя** (профили/вход перед рабочим столом).
-- **VESA-графический интерфейс** (800x600..1280x720+) с зимним оформлением (снежинки, гирлянда, тематические элементы).
-- Собственная файловая система **NWFS v2.1** (работа с FDD/HDD).
-- Командная оболочка **`nwsh`** (команды для работы с файлами, системой и сетью).
-- Сетевой стек: **RTL8139 + DHCP + DNS + TCP/HTTP**.
-- Графический браузер **NWBrowser**.
-- Набор GUI-приложений: Terminal, Notepad, Files, Paint, Calculator, Minesweeper, HexView, Monitor, Device Manager, Clock, Settings/Display, Help и др.
-
-### Быстрый запуск
-
-#### QEMU (рекомендуется)
-```bash
-qemu-system-i386 -fda build/nwdisketteos.img -m 512 -netdev user,id=n0 -device rtl8139,netdev=n0 -vga std
-```
-
-Или через скрипт проекта:
-```bash
-./run_vm.sh
-```
-
-#### VirtualBox
-1. Создайте VM типа **Other/Unknown (32-bit)**, память **512 MB**.
-2. Видео: **VMSVGA/VBoxVGA**, включите VESA-совместимый режим (по возможности).
-3. Подключите `NWdisketteOS-v1.0-floppy.img` как **Floppy** (или используйте ISO для CD/USB-загрузки).
-4. Сеть: адаптер на базе **PCnet/совместимого режима** или настройте сеть в соответствии с поддерживаемым устройством (в QEMU штатно используется RTL8139).
-
-#### Bochs
-- Используйте образ дискеты `build/nwdisketteos.img` (или релизный `NWdisketteOS-v1.0-floppy.img`) как boot floppy.
-- Включите VGA-совместимую видеокарту и достаточный объём RAM (512 MB).
-
-#### Реальный ПК (дискета / флешка)
-- **Дискета 1.44 МБ:** запишите `NWdisketteOS-v1.0-floppy.img` на дискету в raw-режиме и загрузитесь с FDD.
-- **Флешка/CD:** используйте `NWdisketteOS-v1.0.iso` (El Torito floppy emulation). Запишите ISO на USB/CD и загрузитесь в режиме Legacy BIOS/CSM.
-- Требования: x86-совместимый ПК, Legacy BIOS (не UEFI-only), желательно PS/2 или совместимый контроллер ввода.
-
-### Сборка из исходников
-
-Зависимости (Debian/Ubuntu):
-```bash
-sudo apt install nasm gcc-multilib binutils make python3 qemu-system-x86 genisoimage zip
-```
-
-Сборка:
-```bash
-make          # собрать floppy-образ (и ISO, если доступен genisoimage/mkisofs/xorrisofs)
-make img      # только образ дискеты
-make iso      # floppy + ISO
-make release  # собрать релизные пакеты в release/
-make clean    # очистить build/
-```
-
-Артефакты сборки:
-- `build/nwdisketteos.img` — загрузочная дискета 1.44 MB
-- `build/nwdisketteos.iso` — загрузочный ISO (El Torito)
-- `release/` — готовые пакеты релиза (после `make release`)
+> Главная особенность системы — **промышленная отказоустойчивость на уровне микро-ОС**: полноценный графический BIOS POST с проверкой целостности ОЗУ, экран диагностики сбоев (BSOD), система автоподбора запасных драйверов (`Driver Recovery & Diagnostics`), профили виртуальных машин и сохранение конфигурации восстановления прямо на дискету.
 
 ---
 
-## Description (EN)
+## ✨ Ключевые возможности
 
-**NWdisketteOS** is a hobby **32-bit x86** operating system written in **C and NASM**.  
-It boots from a **1.44 MB floppy image**, has a kernel of about **~150 KB**, runs in protected mode, and is designed for **512 MB RAM**.
+### 🛡️ Отказоустойчивость и диагностика (BIOS POST & Recovery)
+* **Графический BIOS POST при загрузке:** пошаговая проверка CPU, таймеров, контроллера прерываний, шины PCI, дисковой подсистемы и контроллера ввода `i8042`.
+* **Аппаратный тест ОЗУ (Memory Integrity Test):** проверка доступной памяти и тестирование страниц RAM паттернами `0xAA55AA55` / `0x55AA55AA` с индикатором прогресса.
+* **Автотест манипулятора (PS/2 Mouse Health):** проверка отклика сенсора и линий кнопок (`ЛКМ / СКМ / ПКМ`), защита от рассинхронизации пакетов и конфликтов прерываний.
+* **Экран восстановления (`POST Failure / BSOD` & `Driver Recovery`):** при сбое или отсутствии оборудования система не зависает, а предлагает переключиться на запасной драйвер (например, `Loopback Virtual NIC 127.0.0.1` при отсутствии сетевой карты, `Standard PS/2 3-byte`, `Safe PIO`, `PIT 8254 Safe Timer`).
+* **Профили виртуальных машин (`CPUID`):** автоматическое определение гипервизора (`QEMU/KVM`, `VirtualBox`, `VMware`, `Bochs`) и быстрая активация пакета VM-драйверов одной кнопкой (`[V]`).
+* **Профиль восстановления на дискете (`recovery.cfg`):** выбранные резервные драйверы сохраняются в компактный конфиг с проверкой `CRC32` и автоматически применяются при следующих запусках.
 
-### Key features
-- **Real POST screen** before the GUI (PIT/heap/video/PS-2/FDC/NWFS/ATA/PCI/NIC/USB) and a boot menu.
-- **Blue Screen of Death variants** with code, exception/EIP/registers and recovery hint (`EXCEPTION`, `PANIC`, `MEMORY`, `STORAGE`, `BOOT`, `NETWORK`, `GUI`, `UNKNOWN`).
-- **User login screen** before entering the desktop.
-- **VESA GUI** (800x600..1280x720+) with winter/New Year styling (snowflakes, garland, themed UI).
-- Custom **NWFS v2.1** filesystem (FDD/HDD support).
-- **`nwsh`** shell for file/system/network commands.
-- Network stack: **RTL8139 + DHCP + DNS + TCP/HTTP**.
-- Graphical **NWBrowser**.
-- Built-in GUI apps: Terminal, Notepad, Files, Paint, Calculator, Minesweeper, HexView, Monitor, Device Manager, Clock, Settings/Display, Help, etc.
+### 🖥️ Графический интерфейс (GUI) и приложения
+* **Оконный менеджер с `Dirty Rectangles`:** плавное перетаскивание окон без мерцания, многослойные тени, градиентные заголовки и сворачивание окон на панель задач.
+* **Темы оформления:** мгновенное переключение между темами *«Классическая»*, *«Тёмная ночь»* и *«Ретро-дискета»* в приложении **Settings**.
+* **Встроенный браузер:** поддержка адресной строки, кольцевой истории навигации (`Назад / Вперёд / Обновить`), закладок, полосы прокрутки и потокового парсинга HTML (`<h1>`–`<h3>`, `<p>`, кликабельные ссылки `<a href="...">`).
+* **Набор системных утилит:**
+  * **NWFS Explorer** — файловый менеджер для работы со слотами дискеты;
+  * **System Monitor** — мониторинг ресурсов и PCI-устройств;
+  * **Settings** — настройки разрешения экрана, тем оформления, языка и звука;
+  * **Notepad & Calculator** — встроенные текстовый редактор и калькулятор.
 
-### Quick start
+### ⚙️ Ядро, память, файловая система и сеть
+* **Защищённый режим и изоляция:** `GDT`, `IDT`, аппаратный `Paging` и разделение привилегий **Ring 0 / Ring 3**.
+* **Запуск программ:** встроенный загрузчик исполняемых файлов формата **ELF32** и системные вызовы (`syscalls`).
+* **Собственная файловая система (`NWFS`):** компактная файловая система для дискет с поддержкой 16 слотов, атомарной записи и резервной копии ядра на дискете.
+* **Сетевой стек:** драйвер сетевой карты **Intel e1000**, обработка пакетов и поддержка **TCP-сокетов** с ретрансмиссией.
 
-#### QEMU (recommended)
+---
+
+## 💻 Системные требования
+
+| Компонент | Минимум (проверено в стресс-тесте) | Рекомендуется |
+| :--- | :--- | :--- |
+| **Процессор** | x86 (i586 / Pentium II и выше) | Любой x86 / x86_64 совместимый CPU |
+| **Оперативная память** | **128 МБ RAM** | 256 – 512 МБ RAM |
+| **Носитель** | Дискетный образ **1.44 МБ** (FDD) | FDD 1.44 МБ или виртуальный привод |
+| **Видео** | VGA / VESA VBE (640x480 / 800x600) | VBE Linear Framebuffer (800x600x32) |
+| **Ввод и сеть** | PS/2 клавиатура и мышь (опц. Intel e1000) | PS/2 + сетевая карта Intel e1000 |
+
+---
+
+## 🚀 Сборка и запуск
+
+### Зависимости для сборки (Linux / Ubuntu / Debian)
 ```bash
-qemu-system-i386 -fda build/nwdisketteos.img -m 512 -netdev user,id=n0 -device rtl8139,netdev=n0 -vga std
+sudo apt update
+sudo apt install build-essential nasm qemu-system-x86 python3
 ```
 
-Or use the project script:
+### Сборка образа дискеты
 ```bash
-./run_vm.sh
+make img
+```
+Готовый загрузочный образ будет создан по пути `build/nwdisketteos.img` (ровно 1 474 560 байт).
+
+### Запуск в QEMU
+
+**Стандартный запуск (512 МБ RAM + сеть Intel e1000):**
+```bash
+qemu-system-i386 -fda build/nwdisketteos.img -m 512M -netdev user,id=n0 -device e1000,netdev=n0
 ```
 
-#### VirtualBox
-1. Create a VM: **Other/Unknown (32-bit)**, **512 MB** RAM.
-2. Graphics: **VMSVGA/VBoxVGA** with VESA compatibility where possible.
-3. Attach `NWdisketteOS-v1.0-floppy.img` as a **Floppy** (or use the ISO for CD/USB boot).
-4. Networking depends on the emulated device; QEMU uses **RTL8139** by default in project scripts.
-
-#### Bochs
-- Boot from `build/nwdisketteos.img` (or release `NWdisketteOS-v1.0-floppy.img`) as a floppy image.
-- Use a VGA-compatible adapter and 512 MB RAM.
-
-#### Real hardware (floppy / USB)
-- **1.44 MB floppy:** write `NWdisketteOS-v1.0-floppy.img` in raw mode to a floppy disk and boot from FDD.
-- **USB/CD:** use `NWdisketteOS-v1.0.iso` (El Torito floppy emulation). Write the ISO to USB/CD and boot in Legacy BIOS/CSM mode.
-- Requirements: x86-compatible PC, Legacy BIOS (not UEFI-only), PS/2 or compatible input controller recommended.
-
-### Build from source
-
-Dependencies (Debian/Ubuntu):
+**Режим ретро-стресс-теста (128 МБ RAM + медленный Pentium II + без сетевой карты):**
 ```bash
-sudo apt install nasm gcc-multilib binutils make python3 qemu-system-x86 genisoimage zip
+qemu-system-i386 -fda build/nwdisketteos.img -m 128M -cpu pentium2 -icount shift=3 -nic none
 ```
 
-Build:
-```bash
-make          # build floppy image (and ISO if genisoimage/mkisofs/xorrisofs is available)
-make img      # floppy image only
-make iso      # floppy + ISO
-make release  # create release packages in release/
-make clean    # clean build/
-```
+---
 
-Build artifacts:
-- `build/nwdisketteos.img` — bootable 1.44 MB floppy image
-- `build/nwdisketteos.iso` — bootable ISO (El Torito)
-- `release/` — ready-to-publish release packages (after `make release`)
-
-## Release packages (`make release`)
-- `release/NWdisketteOS-v1.0-floppy.img` — floppy image
-- `release/NWdisketteOS-v1.0.iso` — bootable CD/USB ISO
-- `release/NWdisketteOS-v1.0-Linux.tar.gz` — Linux package (`nwdisketteos.img`, `run_linux.sh`, `README.txt`)
-- `release/NWdisketteOS-v1.0-Windows.zip` — Windows package (`nwdisketteos.img`, `run_windows.bat`, `README.txt`)
-
-## Project structure
+## 📁 Структура проекта
 
 ```text
-boot/       bootloader and stage2
-kernel/     kernel, drivers, network, memory, FS
-gui/        GUI, window manager, apps
-tools/      helper scripts
-build/      build artifacts
-release/    release packages (generated)
+nwdisketteos/
+├── boot/           # Загрузчики Stage 1 / Stage 2 и переход в защищённый режим
+├── kernel/         # Ядро ОС: POST, Driver Recovery, Paging, ELF32, NWFS, сеть, драйверы
+├── gui/            # Оконный менеджер, темы оформления, меню Start, браузер и утилиты
+├── tools/          # Вспомогательные скрипты сборки образа и записей восстановления
+├── Makefile        # Сборка ядра и упаковка в образ дискеты 1.44 МБ
+└── ROADMAP.md      # План развития проекта и журнал разработки
 ```
 
-## Notes
-- Run QEMU/VirtualBox/Bochs on real hardware host; do not run emulators inside nested/limited environments where KVM/GUI is unavailable.
-- This is a hobby/educational OS project (v1.0).
+---
+
+## 🗺️ Планы на будущие версии (`v1.1+`)
+* **Hot-Swap Floppy & Clone:** выгрузка всей ОС в ОЗУ для горячей замены дискеты на лету и клонирования загрузочной копии системы на чистую дискету.
+* **Расширенный SDK и мини-игры:** публикация единого заголовка `include/nwdiskette.h` для сторонних ELF32-приложений и встроенные аркадные игры.
+* **Модульный рефакторинг GUI:** разделение оконного менеджера и встроенных приложений на независимые модули.
+
+---
+
+## 💡 Вдохновение и благодарности
+
+Проект **NWdisketteOS** создан под вдохновением от ****NWOS**** — идеи компактных, самостоятельных и душевных операционных систем, в которых каждая строка кода и каждый байт имеют значение.
