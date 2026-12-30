@@ -93,6 +93,13 @@ int net_parse_ip(const char *s, uint32_t *out);
 int net_ping(uint32_t ip, uint16_t seq, int timeout_ms, int *rtt_ms, int *ttl);
 int net_dns(const char *name, uint32_t *ip, int timeout_ms);
 void net_poll(void);
+int net_tcp_socket(void);
+int net_tcp_connect(int sock, uint32_t ip, uint16_t port, int timeout_ms);
+int net_tcp_send(int sock, const void *data, int len, int timeout_ms);
+int net_tcp_recv(int sock, void *buf, int maxlen, int timeout_ms);
+int net_tcp_close(int sock, int timeout_ms);
+void net_tcp_abort(int sock);
+int net_tcp_state(int sock);
 
 /* ATA PIO (28-bit LBA, primary master 0x1F0) */
 #define ATA_PIO_SECTOR_SIZE 512

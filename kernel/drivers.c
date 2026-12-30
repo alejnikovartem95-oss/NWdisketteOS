@@ -3,11 +3,12 @@
  *
  * Driver core for the freestanding 32-bit kernel:
  *   - PCI bus enumeration (legacy 0xCF8/0xCFC config space, bridge walk)
- *   - device/driver binding table (VGA/DISPI, RTL8139, UHCI, Realtek Wi-Fi)
+ *   - device/driver binding table (VGA/DISPI, RTL8139/e1000, UHCI, Wi-Fi)
  *   - USB UHCI host controller (frame list + QH/TD schedules, polled)
  *   - USB enumeration: control transfers, device/config descriptors
  *   - USB HID boot keyboard and mouse (interrupt IN endpoints)
  *   - Realtek RTL8139 Ethernet MAC (RX ring, 4 TX descriptors, polled)
+ *   - Intel 8254x/e1000 Ethernet MAC (RX/TX descriptor rings, MMIO, polled)
  *
  * The network protocol stack (ARP/IPv4/ICMP/UDP/DNS) lives in net.c.
  */
@@ -427,7 +428,10 @@ static void pci_bind_device(pci_dev_t *d) {
         if (d->device == 0x7112) { d->label = "Intel PIIX4 USB UHCI controller"; d->driver = "uhci"; return; }
         if (d->device == 0x24CD) { d->label = "Intel 82801 USB UHCI controller"; d->driver = "uhci"; return; }
         if (d->device == 0x24DD) { d->label = "Intel 82801 USB EHCI controller"; d->driver = "none (EHCI not supported)"; return; }
-        if (d->device == 0x100E || d->device == 0x100F || d->device == 0x10D3) { d->label = "Intel 8254x Ethernet"; d->driver = "none"; return; }
+        if (d->device == 0x100E || d->device == 0x100F || d->device == 0x1004 ||
+            d->device == 0x1008 || d->device == 0x1009 || d->device == 0x10D3) {
+            d->label = "Intel 8254x/e1000 Ethernet"; d->driver = "e1000"; return;
+        }
         if (d->device == 0x2922) { d->label = "Intel ICH9 SATA AHCI controller"; d->driver = "none"; return; }
     }
     if (d->vendor == 0x10EC) {
@@ -1085,6 +1089,11 @@ static void uhci_poll_int(volatile uhci_td_t *td, int qh_idx, uint8_t *buf, int 
 #define RTL_RX_RING     8192
 #define RTL_RX_ALLOC    (RTL_RX_RING + 2048)
 
+/* Active NIC backend: 0 = none, 1 = RTL8139, 2 = e1000. */
+static int g_nic_kind = 0;
+static int e1000_send(const void *frame, int len);
+static int e1000_recv(uint8_t *out, int maxlen);
+
 static uint16_t rtl_io = 0;
 static int rtl_tx_slot = 0;
 static uint16_t rtl_rx_cur = 0;
@@ -1119,6 +1128,7 @@ static void rtl8139_init(pci_dev_t *pcidev) {
     d_outl((uint16_t)(rtl_io + RTL_TCR), 0x03000700); /* IFG96, max DMA burst */
     d_outl((uint16_t)(rtl_io + RTL_RCR), 0x0000000F); /* AB|AM|APM|AAP, 8K ring */
 
+    g_nic_kind = 1;
     g_nic_ok = 1;
     g_nic_name = "Realtek RTL8139";
     g_net_rx_frames = g_net_tx_frames = g_net_rx_bytes = g_net_tx_bytes = g_net_rx_errors = 0;
@@ -1128,6 +1138,8 @@ int nic_send(const void *frame, int len) {
     uint32_t status;
     int flen, guard = 5000;
     uint32_t t0;
+    if (g_nic_kind == 2) return e1000_send(frame, len);
+    if (g_nic_kind != 1) return -1;
     if (!g_nic_ok || !frame || len < 14 || len > 1514) return -1;
     flen = len < 60 ? 60 : len;
     memcpy(rtl_tx_buf, frame, (size_t)len);
@@ -1158,6 +1170,8 @@ int nic_recv(uint8_t *out, int maxlen) {
     uint32_t hdr;
     uint16_t status, plen;
     int flen;
+    if (g_nic_kind == 2) return e1000_recv(out, maxlen);
+    if (g_nic_kind != 1) return 0;
     if (!g_nic_ok) return 0;
     if (d_inb((uint16_t)(rtl_io + RTL_CMD)) & 0x01u) return 0; /* RxBufEmpty */
     hdrb[0] = rtl_rx_buf[rtl_rx_cur]; hdrb[1] = rtl_rx_buf[(rtl_rx_cur + 1) % RTL_RX_RING];
@@ -1193,6 +1207,365 @@ int nic_recv(uint8_t *out, int maxlen) {
         g_net_rx_frames++;
         g_net_rx_bytes += (uint32_t)flen;
     }
+    return flen;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Intel 8254x / e1000 Ethernet (MMIO, legacy descriptor rings, polled)       */
+/* -------------------------------------------------------------------------- */
+
+#define E1000_REG_CTRL      0x0000
+#define E1000_REG_STATUS    0x0008
+#define E1000_REG_EERD      0x0014
+#define E1000_REG_ICR       0x00C0
+#define E1000_REG_IMS       0x00D0
+#define E1000_REG_IMC       0x00D8
+#define E1000_REG_RCTL      0x0100
+#define E1000_REG_TCTL      0x0400
+#define E1000_REG_TIPG      0x0410
+#define E1000_REG_RDBAL     0x2800
+#define E1000_REG_RDBAH     0x2804
+#define E1000_REG_RDLEN     0x2808
+#define E1000_REG_RDH       0x2810
+#define E1000_REG_RDT       0x2818
+#define E1000_REG_TDBAL     0x3800
+#define E1000_REG_TDBAH     0x3804
+#define E1000_REG_TDLEN     0x3808
+#define E1000_REG_TDH       0x3810
+#define E1000_REG_TDT       0x3818
+#define E1000_REG_MTA       0x5200
+#define E1000_REG_RAL       0x5400
+#define E1000_REG_RAH       0x5404
+
+#define E1000_CTRL_SLU      0x00000040u
+#define E1000_CTRL_RST      0x04000000u
+#define E1000_CTRL_LRST     0x00000008u
+#define E1000_CTRL_ILOS     0x00000080u
+#define E1000_CTRL_VME      0x40000000u
+#define E1000_CTRL_PHY_RST  0x80000000u
+
+#define E1000_STATUS_LU     0x00000002u
+#define E1000_RCTL_EN       0x00000002u
+#define E1000_RCTL_SBP      0x00000004u
+#define E1000_RCTL_UPE      0x00000008u
+#define E1000_RCTL_MPE      0x00000010u
+#define E1000_RCTL_LPE      0x00000020u
+#define E1000_RCTL_BAM      0x00008000u
+#define E1000_RCTL_SECRC    0x04000000u
+#define E1000_TCTL_EN       0x00000002u
+#define E1000_TCTL_PSP      0x00000008u
+#define E1000_TCTL_CT_16    0x00000100u  /* collision threshold 16 */
+#define E1000_TCTL_COLD_64  0x00040000u  /* collision distance 64 */
+
+#define E1000_RXD_STAT_DD   0x01u
+#define E1000_RXD_STAT_EOP  0x02u
+#define E1000_TXD_CMD_EOP   0x01u
+#define E1000_TXD_CMD_IFCS  0x02u
+#define E1000_TXD_CMD_RS    0x08u
+#define E1000_TXD_STAT_DD   0x01u
+
+#define E1000_NUM_RX_DESC   32
+#define E1000_NUM_TX_DESC   16
+#define E1000_BUF_SIZE      2048
+
+typedef struct __attribute__((packed, aligned(16))) {
+    uint64_t addr;
+    uint16_t length;
+    uint16_t checksum;
+    uint8_t  status;
+    uint8_t  errors;
+    uint16_t special;
+} e1000_rx_desc_t;
+
+typedef struct __attribute__((packed, aligned(16))) {
+    uint64_t addr;
+    uint16_t length;
+    uint8_t  cso;
+    uint8_t  cmd;
+    uint8_t  status;
+    uint8_t  css;
+    uint16_t special;
+} e1000_tx_desc_t;
+
+static volatile uint8_t *e1000_mmio = 0;
+static e1000_rx_desc_t e1000_rx_desc[E1000_NUM_RX_DESC] __attribute__((aligned(16)));
+static e1000_tx_desc_t e1000_tx_desc[E1000_NUM_TX_DESC] __attribute__((aligned(16)));
+static uint8_t e1000_rx_buf[E1000_NUM_RX_DESC][E1000_BUF_SIZE] __attribute__((aligned(16)));
+static uint8_t e1000_tx_buf[E1000_NUM_TX_DESC][E1000_BUF_SIZE] __attribute__((aligned(16)));
+static uint8_t e1000_tx_inflight[E1000_NUM_TX_DESC];
+static int e1000_rx_cur = 0;
+static int e1000_tx_cur = 0;
+
+static void e1000_tx_reset_ring(void);
+static void e1000_rx_reset_ring(void);
+
+static uint32_t e1000_rd(uint32_t reg)
+{
+    return *(volatile uint32_t *)(e1000_mmio + reg);
+}
+
+static void e1000_wr(uint32_t reg, uint32_t val)
+{
+    *(volatile uint32_t *)(e1000_mmio + reg) = val;
+    barrier();
+}
+
+static int e1000_eeprom_read(uint8_t addr, uint16_t *out)
+{
+    uint32_t v;
+    int i;
+    if (!e1000_mmio || !out) return 0;
+    e1000_wr(E1000_REG_EERD, ((uint32_t)addr << 8) | 1u);
+    for (i = 0; i < 10000; i++) {
+        v = e1000_rd(E1000_REG_EERD);
+        if (v & 0x10u) {
+            *out = (uint16_t)(v >> 16);
+            return 1;
+        }
+        __asm__ __volatile__("pause");
+    }
+    return 0;
+}
+
+static int e1000_mac_valid(const uint8_t mac[6])
+{
+    int i, any = 0, all_ff = 1;
+    for (i = 0; i < 6; i++) {
+        if (mac[i]) any = 1;
+        if (mac[i] != 0xFF) all_ff = 0;
+    }
+    return any && !all_ff;
+}
+
+static int e1000_read_mac(uint8_t mac[6])
+{
+    uint16_t w0 = 0, w1 = 0, w2 = 0;
+    uint32_t ral, rah;
+
+    if (e1000_eeprom_read(0, &w0) && e1000_eeprom_read(1, &w1) &&
+        e1000_eeprom_read(2, &w2)) {
+        mac[0] = (uint8_t)(w0 & 0xFF); mac[1] = (uint8_t)(w0 >> 8);
+        mac[2] = (uint8_t)(w1 & 0xFF); mac[3] = (uint8_t)(w1 >> 8);
+        mac[4] = (uint8_t)(w2 & 0xFF); mac[5] = (uint8_t)(w2 >> 8);
+        if (e1000_mac_valid(mac)) return 1;
+    }
+
+    ral = e1000_rd(E1000_REG_RAL);
+    rah = e1000_rd(E1000_REG_RAH);
+    mac[0] = (uint8_t)(ral & 0xFF); mac[1] = (uint8_t)((ral >> 8) & 0xFF);
+    mac[2] = (uint8_t)((ral >> 16) & 0xFF); mac[3] = (uint8_t)((ral >> 24) & 0xFF);
+    mac[4] = (uint8_t)(rah & 0xFF); mac[5] = (uint8_t)((rah >> 8) & 0xFF);
+    return e1000_mac_valid(mac);
+}
+
+static void e1000_tx_reset_ring(void)
+{
+    e1000_wr(E1000_REG_TCTL, 0);
+    drv_delay_ms(1);
+    memset(e1000_tx_desc, 0, sizeof(e1000_tx_desc));
+    memset(e1000_tx_inflight, 0, sizeof(e1000_tx_inflight));
+    e1000_tx_cur = 0;
+    barrier();
+    e1000_wr(E1000_REG_TDBAL, ptr_phys(e1000_tx_desc));
+    e1000_wr(E1000_REG_TDBAH, 0);
+    e1000_wr(E1000_REG_TDLEN, (uint32_t)sizeof(e1000_tx_desc));
+    e1000_wr(E1000_REG_TDH, 0);
+    e1000_wr(E1000_REG_TDT, 0);
+    e1000_wr(E1000_REG_TIPG, 0x0060200Au);
+    e1000_wr(E1000_REG_TCTL, E1000_TCTL_EN | E1000_TCTL_PSP |
+                              E1000_TCTL_CT_16 | E1000_TCTL_COLD_64);
+}
+
+static void e1000_rx_reset_ring(void)
+{
+    int i;
+    e1000_wr(E1000_REG_RCTL, 0);
+    drv_delay_ms(1);
+    memset(e1000_rx_desc, 0, sizeof(e1000_rx_desc));
+    for (i = 0; i < E1000_NUM_RX_DESC; i++) {
+        e1000_rx_desc[i].addr = (uint64_t)ptr_phys(e1000_rx_buf[i]);
+        e1000_rx_desc[i].status = 0;
+    }
+    e1000_rx_cur = 0;
+    barrier();
+    e1000_wr(E1000_REG_RDBAL, ptr_phys(e1000_rx_desc));
+    e1000_wr(E1000_REG_RDBAH, 0);
+    e1000_wr(E1000_REG_RDLEN, (uint32_t)sizeof(e1000_rx_desc));
+    e1000_wr(E1000_REG_RDH, 0);
+    e1000_wr(E1000_REG_RDT, E1000_NUM_RX_DESC - 1);
+    e1000_wr(E1000_REG_RCTL, E1000_RCTL_EN | E1000_RCTL_SBP |
+                              E1000_RCTL_UPE | E1000_RCTL_MPE |
+                              E1000_RCTL_LPE | E1000_RCTL_BAM |
+                              E1000_RCTL_SECRC);
+}
+
+static int e1000_init(pci_dev_t *pcidev)
+{
+    uint32_t bar = pcidev->bar[0] & ~0xFu;
+    uint32_t ctrl;
+    uint16_t cmd;
+    int i;
+
+    if (!bar || (pcidev->bar[0] & 1u)) return 0;
+    e1000_mmio = (volatile uint8_t *)(uintptr_t)bar;
+    cmd = pci_read16(pcidev->bus, pcidev->slot, pcidev->func, 0x04);
+    pci_write16(pcidev->bus, pcidev->slot, pcidev->func, 0x04,
+                (uint16_t)(cmd | 0x0007u)); /* I/O + MEM + bus master */
+
+    e1000_wr(E1000_REG_IMC, 0xFFFFFFFFu);
+    ctrl = e1000_rd(E1000_REG_CTRL);
+    e1000_wr(E1000_REG_CTRL, ctrl | E1000_CTRL_RST);
+    drv_delay_ms(10);
+    e1000_wr(E1000_REG_IMC, 0xFFFFFFFFu);
+    (void)e1000_rd(E1000_REG_ICR);
+
+    ctrl = e1000_rd(E1000_REG_CTRL);
+    ctrl |= E1000_CTRL_SLU;
+    ctrl &= ~(E1000_CTRL_LRST | E1000_CTRL_ILOS |
+              E1000_CTRL_VME | E1000_CTRL_PHY_RST);
+    e1000_wr(E1000_REG_CTRL, ctrl);
+    drv_delay_ms(1);
+
+    if (!e1000_read_mac(g_nic_mac)) {
+        e1000_mmio = 0;
+        return 0;
+    }
+
+    e1000_wr(E1000_REG_RAL,
+             (uint32_t)g_nic_mac[0] | ((uint32_t)g_nic_mac[1] << 8) |
+             ((uint32_t)g_nic_mac[2] << 16) | ((uint32_t)g_nic_mac[3] << 24));
+    e1000_wr(E1000_REG_RAH,
+             (uint32_t)g_nic_mac[4] | ((uint32_t)g_nic_mac[5] << 8) | 0x80000000u);
+    for (i = 0; i < 128; i++) e1000_wr(E1000_REG_MTA + (uint32_t)i * 4u, 0);
+
+    memset(e1000_tx_desc, 0, sizeof(e1000_tx_desc));
+    memset(e1000_tx_inflight, 0, sizeof(e1000_tx_inflight));
+    e1000_tx_cur = 0;
+    barrier();
+
+    e1000_rx_reset_ring();
+
+    e1000_wr(E1000_REG_TDBAL, ptr_phys(e1000_tx_desc));
+    e1000_wr(E1000_REG_TDBAH, 0);
+    e1000_wr(E1000_REG_TDLEN, (uint32_t)sizeof(e1000_tx_desc));
+    e1000_wr(E1000_REG_TDH, 0);
+    e1000_wr(E1000_REG_TDT, 0);
+
+    e1000_wr(E1000_REG_TIPG, 0x0060200Au);
+    e1000_wr(E1000_REG_TCTL, E1000_TCTL_EN | E1000_TCTL_PSP |
+                              E1000_TCTL_CT_16 | E1000_TCTL_COLD_64);
+    e1000_wr(E1000_REG_IMS, 0);
+    e1000_wr(E1000_REG_IMC, 0xFFFFFFFFu);
+    (void)e1000_rd(E1000_REG_ICR);
+
+    /* Give the link a short bounded time to come up; don't block boot. */
+    for (i = 0; i < 25; i++) {
+        if (e1000_rd(E1000_REG_STATUS) & E1000_STATUS_LU) break;
+        drv_delay_ms(2);
+    }
+
+    g_nic_kind = 2;
+    g_nic_ok = 1;
+    g_nic_name = "Intel e1000";
+    g_net_rx_frames = g_net_tx_frames = g_net_rx_bytes = g_net_tx_bytes = g_net_rx_errors = 0;
+    return 1;
+}
+
+static int e1000_send(const void *frame, int len)
+{
+    int slot, flen;
+    uint32_t t0, spins = 0;
+    volatile e1000_tx_desc_t *d;
+
+    if (!g_nic_ok || !e1000_mmio || !frame || len < 14 || len > 1514) return -1;
+    flen = len < 60 ? 60 : len;
+    slot = e1000_tx_cur;
+    d = &e1000_tx_desc[slot];
+
+    /* Reclaim a descriptor that may still be owned by hardware from an
+     * earlier timed-out send. Never overwrite an in-flight descriptor. */
+    if (e1000_tx_inflight[slot]) {
+        t0 = nwos_ticks();
+        spins = 0;
+        while (!(d->status & E1000_TXD_STAT_DD)) {
+            if ((uint32_t)(nwos_ticks() - t0) > 200u || ++spins > 4000000u) {
+                e1000_tx_reset_ring();
+                slot = e1000_tx_cur;
+                d = &e1000_tx_desc[slot];
+                break;
+            }
+            __asm__ __volatile__("pause");
+        }
+        if (e1000_tx_inflight[slot] && (d->status & E1000_TXD_STAT_DD))
+            e1000_tx_inflight[slot] = 0;
+    }
+
+    memcpy(e1000_tx_buf[slot], frame, (size_t)len);
+    if (flen > len) memset(e1000_tx_buf[slot] + len, 0, (size_t)(flen - len));
+
+    d->addr = (uint64_t)ptr_phys(e1000_tx_buf[slot]);
+    d->length = (uint16_t)flen;
+    d->cso = 0;
+    d->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_IFCS | E1000_TXD_CMD_RS;
+    d->status = 0;
+    d->css = 0;
+    d->special = 0;
+    barrier();
+    e1000_tx_inflight[slot] = 1;
+    e1000_tx_cur = (slot + 1) % E1000_NUM_TX_DESC;
+    e1000_wr(E1000_REG_TDT, (uint32_t)e1000_tx_cur);
+
+    t0 = nwos_ticks();
+    spins = 0;
+    while (!(d->status & E1000_TXD_STAT_DD)) {
+        if ((uint32_t)(nwos_ticks() - t0) > 200u || ++spins > 4000000u) {
+            /* TX timeout: rebuild the TX ring so later packets can recover. */
+            e1000_tx_reset_ring();
+            return -1;
+        }
+        __asm__ __volatile__("pause");
+    }
+    e1000_tx_inflight[slot] = 0;
+    g_net_tx_frames++;
+    g_net_tx_bytes += (uint32_t)flen;
+    return flen;
+}
+
+static int e1000_recv(uint8_t *out, int maxlen)
+{
+    int cur, flen, good;
+    uint16_t len;
+    uint8_t status, errors;
+    volatile e1000_rx_desc_t *d;
+
+    if (!g_nic_ok || !e1000_mmio) return 0;
+    cur = e1000_rx_cur;
+    d = &e1000_rx_desc[cur];
+    status = d->status;
+    if (!(status & E1000_RXD_STAT_DD)) return 0;
+    barrier();
+    len = d->length;
+    errors = d->errors;
+    good = (status & E1000_RXD_STAT_DD) && (status & E1000_RXD_STAT_EOP) &&
+           errors == 0 && len > 0 && len <= E1000_BUF_SIZE;
+    flen = (int)len;
+    if (good && flen > maxlen) good = 0;
+    if (good && out) memcpy(out, e1000_rx_buf[cur], (size_t)flen);
+    if (!good) g_net_rx_errors++;
+
+    /* Return descriptor to hardware after consuming it. */
+    d->status = 0;
+    d->errors = 0;
+    d->length = 0;
+    d->addr = (uint64_t)ptr_phys(e1000_rx_buf[cur]);
+    barrier();
+    e1000_rx_cur = (cur + 1) % E1000_NUM_RX_DESC;
+    e1000_wr(E1000_REG_RDT,
+             (uint32_t)((e1000_rx_cur + E1000_NUM_RX_DESC - 1) % E1000_NUM_RX_DESC));
+
+    if (!good) return 0;
+    g_net_rx_frames++;
+    g_net_rx_bytes += (uint32_t)flen;
     return flen;
 }
 
@@ -1246,13 +1619,14 @@ void mouse_poll(void) {
 /* -------------------------------------------------------------------------- */
 
 void drivers_init(void) {
-    pci_dev_t *uhci = 0, *rtl = 0;
+    pci_dev_t *uhci = 0, *rtl = 0, *e1000 = 0;
     int i;
 
     /* Ensure i8042 output buffer is clean before we proceed. */
     g_pci_count = 0; g_usb_count = 0;
     g_usb_uhci_ok = 0; g_usb_kbd_active = 0; g_usb_mouse_active = 0;
-    g_nic_ok = 0; g_nic_name = "none";
+    g_nic_kind = 0; g_nic_ok = 0; g_nic_name = "none";
+    e1000_mmio = 0;
     memset(g_nic_mac, 0, sizeof(g_nic_mac));
 
     pci_scan();
@@ -1260,9 +1634,13 @@ void drivers_init(void) {
         pci_dev_t *d = &g_pci[i];
         if (!uhci && d->class_code == 0x0C && d->subclass == 0x03 && d->prog_if == 0x00) uhci = d;
         if (!rtl && d->vendor == 0x10EC && d->device == 0x8139) rtl = d;
+        if (!e1000 && d->vendor == 0x8086 &&
+            (d->device == 0x100E || d->device == 0x100F || d->device == 0x1004 ||
+             d->device == 0x1008 || d->device == 0x1009 || d->device == 0x10D3)) e1000 = d;
     }
     if (uhci) uhci_init(uhci);
-    if (rtl) rtl8139_init(rtl);
+    if (e1000) e1000_init(e1000);
+    if (!g_nic_ok && rtl) rtl8139_init(rtl);
     fdc_init();
 }
 

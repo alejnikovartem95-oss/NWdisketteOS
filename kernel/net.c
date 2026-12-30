@@ -1,9 +1,10 @@
 /*
  * NWdisketteOS v1.0 - kernel/net.c
  *
- * Minimal IPv4 network stack for the RTL8139 NIC under QEMU user networking.
+ * Minimal IPv4 network stack for RTL8139/e1000 NICs under QEMU user networking.
  * Static SLIRP config: 10.0.2.15/24, gw 10.0.2.2 (52:55:0a:00:02:02), DNS 10.0.2.3.
- * Provides: ARP cache, ICMP echo (ping), UDP, DNS A lookup.
+ * Provides: ARP cache, ICMP echo (ping), UDP, DHCP, DNS A lookup,
+ * reliable polled TCP sockets (RTO retransmission, 4-way close) and HTTP GET.
  */
 
 #include <stdint.h>
@@ -378,7 +379,7 @@ qdone:
 }
 
 /* --------------------------------------------------------------------------
- * Minimal TCP (single connection) + HTTP GET client
+ * Reliable TCP transport: polled sockets, RTO retransmission and 4-way close
  * -------------------------------------------------------------------------- */
 
 #define TCPF_FIN 0x01
@@ -387,20 +388,56 @@ qdone:
 #define TCPF_PSH 0x08
 #define TCPF_ACK 0x10
 
-enum { TCP_CLOSED = 0, TCP_SYN_SENT = 1, TCP_ESTABLISHED = 2, TCP_CLOSE_WAIT = 3, TCP_FIN_WAIT = 4 };
+enum {
+    TCP_CLOSED = 0,
+    TCP_SYN_SENT = 1,
+    TCP_ESTABLISHED = 2,
+    TCP_FIN_WAIT_1 = 3,
+    TCP_FIN_WAIT_2 = 4,
+    TCP_CLOSE_WAIT = 5,
+    TCP_CLOSING = 6,
+    TCP_LAST_ACK = 7,
+    TCP_TIME_WAIT = 8
+};
 
-static struct {
+#define TCP_MAX_SOCKETS 4
+#define TCP_RX_SIZE     4096
+#define TCP_MSS         1460
+#define TCP_RTO_INIT    250u
+#define TCP_RTO_MAX     2000u
+#define TCP_MAX_RETRIES 8
+
+typedef struct {
+    uint8_t  used;
     uint8_t  state;
+    uint8_t  rx_eof;
+    uint8_t  error;
     uint32_t rip;
     uint16_t rport;
     uint16_t lport;
+    uint32_t iss;
+    uint32_t snd_una;
     uint32_t snd_nxt;
+    uint32_t snd_wnd;
     uint32_t rcv_nxt;
-    uint8_t *rx_buf;
-    int      rx_max;
-    int      rx_len;
-    volatile int rx_done;
-} g_tcp;
+    uint32_t rto;
+    uint32_t retrans_at;
+    uint8_t  retries;
+    uint8_t  tx_pending;
+    uint8_t  tx_flags;
+    uint32_t tx_seq;
+    uint32_t tx_end;
+    int      tx_len;
+    uint8_t  tx_data[TCP_MSS];
+    uint8_t  rx_buf[TCP_RX_SIZE];
+    int      rx_head;
+    int      rx_tail;
+    int      rx_count;
+    uint32_t time_wait_at;
+} tcp_sock_t;
+
+static tcp_sock_t tcp_socks[TCP_MAX_SOCKETS];
+static uint16_t tcp_port_ctr = 40000;
 
 static uint16_t tcp_checksum(uint32_t src, uint32_t dst, const uint8_t *tcp, int tcp_len)
 {
@@ -428,26 +465,34 @@ static uint16_t tcp_checksum(uint32_t src, uint32_t dst, const uint8_t *tcp, int
     return (uint16_t)~sum;
 }
 
-static int tcp_send_seg(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
-                        uint32_t seq, uint32_t ack, uint8_t flags,
-                        const uint8_t *data, int data_len)
+static int tcp_send_seg_ex(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
+                           uint32_t seq, uint32_t ack, uint8_t flags,
+                           const uint8_t *data, int data_len, int with_mss)
 {
     uint8_t seg[1500];
     int hlen = 20;
-    int len = hlen + data_len;
+    int len;
     uint16_t csum;
 
+    if (data_len < 0) return -1;
+    if (with_mss && (flags & TCPF_SYN)) hlen = 24;
+    len = hlen + data_len;
     if (len > (int)sizeof(seg) || len > 1480) return -1;
 
     wr16be(seg + 0, src_port);
     wr16be(seg + 2, dst_port);
     wr32be(seg + 4, seq);
     wr32be(seg + 8, ack);
-    seg[12] = (uint8_t)((hlen / 4) << 4); /* data offset, no options */
+    seg[12] = (uint8_t)((hlen / 4) << 4);
     seg[13] = flags;
-    wr16be(seg + 14, 4096); /* window */
-    wr16be(seg + 16, 0);    /* checksum */
-    wr16be(seg + 18, 0);    /* urgent pointer */
+    wr16be(seg + 14, TCP_RX_SIZE); /* receive window */
+    wr16be(seg + 16, 0);           /* checksum */
+    wr16be(seg + 18, 0);           /* urgent pointer */
+    if (hlen == 24) {
+        seg[20] = 2; /* MSS option */
+        seg[21] = 4;
+        wr16be(seg + 22, TCP_MSS);
+    }
 
     if (data_len > 0 && data) memcpy(seg + hlen, data, (size_t)data_len);
 
@@ -458,11 +503,100 @@ static int tcp_send_seg(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
     return ip_send(dst_ip, 6, seg, len);
 }
 
+static int tcp_send_seg(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
+                        uint32_t seq, uint32_t ack, uint8_t flags,
+                        const uint8_t *data, int data_len)
+{
+    return tcp_send_seg_ex(dst_ip, dst_port, src_port, seq, ack, flags,
+                           data, data_len, (flags & TCPF_SYN) ? 1 : 0);
+}
+
+static void tcp_send_ack(tcp_sock_t *s)
+{
+    if (!s || !s->used) return;
+    (void)tcp_send_seg(s->rip, s->rport, s->lport,
+                       s->snd_nxt, s->rcv_nxt, TCPF_ACK, 0, 0);
+}
+
+static int tcp_start_segment(tcp_sock_t *s, uint8_t flags, const uint8_t *data, int len)
+{
+    uint32_t seq = s->snd_nxt;
+    uint32_t ack = (flags & TCPF_SYN) ? 0 : s->rcv_nxt;
+    uint32_t consumed = (uint32_t)len + ((flags & (TCPF_SYN | TCPF_FIN)) ? 1u : 0u);
+
+    s->tx_pending = 1;
+    s->tx_flags = flags;
+    s->tx_seq = seq;
+    s->tx_len = len;
+    s->tx_end = seq + consumed;
+    if (len > 0 && data) memcpy(s->tx_data, data, (size_t)len);
+    s->snd_nxt = seq + consumed;
+    s->retries = 0;
+    s->rto = TCP_RTO_INIT;
+    s->retrans_at = nwos_ticks() + s->rto;
+    return tcp_send_seg(s->rip, s->rport, s->lport, seq, ack, flags, data, len);
+}
+
+static void tcp_send_pending(tcp_sock_t *s)
+{
+    uint32_t ack = (s->tx_flags & TCPF_SYN) ? 0 : s->rcv_nxt;
+    (void)tcp_send_seg(s->rip, s->rport, s->lport, s->tx_seq, ack,
+                       s->tx_flags, s->tx_len > 0 ? s->tx_data : 0, s->tx_len);
+}
+
+static void tcp_note_ack(tcp_sock_t *s, uint32_t ack)
+{
+    if ((int32_t)(ack - s->snd_una) > 0 && (int32_t)(ack - s->snd_nxt) <= 0) {
+        s->snd_una = ack;
+        if (s->tx_pending && (int32_t)(ack - s->tx_end) >= 0) {
+            s->tx_pending = 0;
+            s->retries = 0;
+        }
+    }
+    if (s->state == TCP_FIN_WAIT_1 && s->snd_una == s->snd_nxt) {
+        s->state = TCP_FIN_WAIT_2;
+    } else if (s->state == TCP_CLOSING && s->snd_una == s->snd_nxt) {
+        s->state = TCP_TIME_WAIT;
+        s->time_wait_at = nwos_ticks();
+    } else if (s->state == TCP_LAST_ACK && s->snd_una == s->snd_nxt) {
+        s->state = TCP_CLOSED;
+    }
+}
+
+static void tcp_note_fin(tcp_sock_t *s)
+{
+    s->rcv_nxt++;
+    s->rx_eof = 1;
+    if (s->state == TCP_ESTABLISHED) {
+        s->state = TCP_CLOSE_WAIT;
+    } else if (s->state == TCP_FIN_WAIT_1) {
+        s->state = TCP_CLOSING;
+    } else if (s->state == TCP_FIN_WAIT_2) {
+        s->state = TCP_TIME_WAIT;
+        s->time_wait_at = nwos_ticks();
+    } else if (s->state == TCP_TIME_WAIT) {
+        s->time_wait_at = nwos_ticks();
+    }
+}
+
+static int tcp_rx_append(tcp_sock_t *s, const uint8_t *data, int len)
+{
+    int space = TCP_RX_SIZE - s->rx_count;
+    int take = len < space ? len : space;
+    int i;
+    for (i = 0; i < take; i++) {
+        s->rx_buf[s->rx_head] = data[i];
+        s->rx_head = (s->rx_head + 1) % TCP_RX_SIZE;
+    }
+    s->rx_count += take;
+    return take;
+}
+
 static void handle_tcp(const uint8_t *pkt, int len, uint32_t src_ip)
 {
-    uint16_t sport, dport;
+    uint16_t sport, dport, win;
     uint32_t seq, ack;
-    int hlen;
+    int hlen, i;
     uint8_t flags;
     const uint8_t *data;
     int dlen;
@@ -477,64 +611,91 @@ static void handle_tcp(const uint8_t *pkt, int len, uint32_t src_ip)
     if (hlen < 20 || hlen > len) return;
     data = pkt + hlen;
     dlen = len - hlen;
+    win = rd16be(pkt + 14);
 
-    if (g_tcp.state == TCP_CLOSED) return;
-    if (src_ip != g_tcp.rip || sport != g_tcp.rport || dport != g_tcp.lport) return;
+    for (i = 0; i < TCP_MAX_SOCKETS; i++) {
+        tcp_sock_t *s = &tcp_socks[i];
+        int need_ack = 0;
 
-    if (flags & TCPF_RST) {
-        g_tcp.state = TCP_CLOSED;
-        g_tcp.rx_done = 1;
+        if (!s->used) continue;
+        if (src_ip != s->rip || sport != s->rport || dport != s->lport) continue;
+
+        if (flags & TCPF_RST) {
+            s->error = 1;
+            s->state = TCP_CLOSED;
+            s->tx_pending = 0;
+            s->rx_eof = 1;
+            return;
+        }
+        if (s->state == TCP_CLOSED) return;
+
+        if (s->state == TCP_SYN_SENT) {
+            if ((flags & (TCPF_SYN | TCPF_ACK)) == (TCPF_SYN | TCPF_ACK) &&
+                ack == s->snd_nxt) {
+                s->snd_una = ack;
+                s->rcv_nxt = seq + 1;
+                s->snd_wnd = win;
+                s->tx_pending = 0;
+                s->retries = 0;
+                s->state = TCP_ESTABLISHED;
+                tcp_send_ack(s);
+            }
+            return;
+        }
+
+        s->snd_wnd = win;
+        if (flags & TCPF_ACK) {
+            tcp_note_ack(s, ack);
+            if (s->state == TCP_CLOSED) return;
+        }
+
+        if (flags & TCPF_SYN) need_ack = 1; /* duplicate SYN-ACK: re-ACK */
+        if (dlen > 0) {
+            if (s->state != TCP_TIME_WAIT && seq == s->rcv_nxt) {
+                int take = tcp_rx_append(s, data, dlen);
+                if (take > 0) s->rcv_nxt += (uint32_t)take;
+            }
+            need_ack = 1;
+        }
+        if (flags & TCPF_FIN) {
+            uint32_t fin_seq = seq + (uint32_t)dlen;
+            if (fin_seq == s->rcv_nxt) {
+                tcp_note_fin(s);
+            }
+            need_ack = 1;
+        }
+        if (need_ack) tcp_send_ack(s);
         return;
     }
+}
 
-    if (g_tcp.state == TCP_SYN_SENT) {
-        if ((flags & (TCPF_SYN | TCPF_ACK)) == (TCPF_SYN | TCPF_ACK)) {
-            if (ack == g_tcp.snd_nxt + 1) {
-                g_tcp.rcv_nxt = seq + 1;
-                g_tcp.snd_nxt = ack;
-                (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
-                                   g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
-                g_tcp.state = TCP_ESTABLISHED;
-            }
-        }
-        return;
-    }
+static void tcp_timers(void)
+{
+    uint32_t now = nwos_ticks();
+    int i;
 
-    if (g_tcp.state == TCP_ESTABLISHED || g_tcp.state == TCP_FIN_WAIT || g_tcp.state == TCP_CLOSE_WAIT) {
-        /* Accept in-order payload */
-        if (dlen > 0 && seq == g_tcp.rcv_nxt) {
-            int copy = dlen;
-            if (g_tcp.rx_buf && g_tcp.rx_len < g_tcp.rx_max) {
-                if (copy > g_tcp.rx_max - g_tcp.rx_len) copy = g_tcp.rx_max - g_tcp.rx_len;
-                memcpy(g_tcp.rx_buf + g_tcp.rx_len, data, (size_t)copy);
-                g_tcp.rx_len += copy;
-            }
-            g_tcp.rcv_nxt += (uint32_t)dlen;
-            (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
-                               g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
-        } else if (dlen > 0) {
-            /* Out of order / duplicate: ACK current rcv_nxt */
-            (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
-                               g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
+    for (i = 0; i < TCP_MAX_SOCKETS; i++) {
+        tcp_sock_t *s = &tcp_socks[i];
+        if (!s->used) continue;
+        if (s->state == TCP_TIME_WAIT) {
+            if ((uint32_t)(now - s->time_wait_at) >= 500u)
+                s->state = TCP_CLOSED;
+            continue;
         }
-
-        /* Handle FIN */
-        if ((flags & TCPF_FIN) && (seq + (uint32_t)dlen == g_tcp.rcv_nxt)) {
-            g_tcp.rcv_nxt += 1;
-            (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
-                               g_tcp.snd_nxt, g_tcp.rcv_nxt, TCPF_ACK, 0, 0);
-            g_tcp.rx_done = 1;
-            if (g_tcp.state == TCP_ESTABLISHED) g_tcp.state = TCP_CLOSE_WAIT;
-            else g_tcp.state = TCP_CLOSED;
+        if (!s->tx_pending) continue;
+        if ((int32_t)(now - s->retrans_at) < 0) continue;
+        if (s->retries >= TCP_MAX_RETRIES) {
+            s->tx_pending = 0;
+            s->error = 1;
+            s->rx_eof = 1;
+            s->state = TCP_CLOSED;
+            continue;
         }
-
-        /* ACK for our FIN */
-        if ((flags & TCPF_ACK) && g_tcp.state == TCP_FIN_WAIT) {
-            if (ack == g_tcp.snd_nxt) {
-                /* our FIN acknowledged; wait for peer FIN or close */
-                if (g_tcp.rx_done) g_tcp.state = TCP_CLOSED;
-            }
-        }
+        tcp_send_pending(s);
+        s->retries++;
+        if (s->rto < TCP_RTO_MAX / 2u) s->rto *= 2u;
+        else s->rto = TCP_RTO_MAX;
+        s->retrans_at = now + s->rto;
     }
 }
 
@@ -589,7 +750,7 @@ static void handle_arp(const uint8_t *pkt, int len) {
 
 void net_poll(void) {
     uint8_t buf[1600];
-    int budget = 16;
+    int budget = 32;
     if (!g_nic_ok) return;
     while (budget-- > 0) {
         int len = nic_recv(buf, (int)sizeof(buf));
@@ -601,6 +762,7 @@ void net_poll(void) {
             else if (et == 0x0800) handle_ip(buf + 14, len - 14);
         }
     }
+    tcp_timers();
 }
 
 static void delay_poll(uint32_t ms) {
@@ -642,6 +804,270 @@ static int wait_arp(uint32_t ip, int timeout_ms) {
         return 1;
     }
     return 0;
+}
+
+static uint16_t tcp_alloc_local_port(void)
+{
+    int tries, i;
+    for (tries = 0; tries < 128; tries++) {
+        uint16_t p = (uint16_t)(40000u +
+                     (((uint32_t)tcp_port_ctr++ + (nwos_ticks() & 0x3FFFu)) % 9000u));
+        int clash = 0;
+        for (i = 0; i < TCP_MAX_SOCKETS; i++) {
+            if (tcp_socks[i].used && tcp_socks[i].lport == p) { clash = 1; break; }
+        }
+        if (!clash) return p;
+    }
+    return (uint16_t)(40000u + (tcp_port_ctr++ % 9000u));
+}
+
+int net_tcp_socket(void)
+{
+    int i;
+    for (i = 0; i < TCP_MAX_SOCKETS; i++) {
+        if (!tcp_socks[i].used) {
+            tcp_sock_t *s = &tcp_socks[i];
+            memset(s, 0, sizeof(*s));
+            s->used = 1;
+            s->state = TCP_CLOSED;
+            s->rto = TCP_RTO_INIT;
+            s->lport = tcp_alloc_local_port();
+            return i;
+        }
+    }
+    return -1;
+}
+
+int net_tcp_connect(int sock, uint32_t ip, uint16_t port, int timeout_ms)
+{
+    tcp_sock_t *s;
+    uint32_t t0, spins = 0;
+    int arp_ms;
+
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) return -1;
+    s = &tcp_socks[sock];
+    if (!s->used || s->state != TCP_CLOSED) return -1;
+    if (timeout_ms <= 0) timeout_ms = 2000;
+
+    s->rip = ip;
+    s->rport = port;
+    s->rcv_nxt = 0;
+    s->snd_wnd = 0;
+    s->rx_head = s->rx_tail = s->rx_count = 0;
+    s->rx_eof = 0;
+    s->error = 0;
+    s->tx_pending = 0;
+    s->retries = 0;
+    s->iss = 0x12345678u ^ ((uint32_t)nwos_ticks() << 8) ^ ip ^
+             ((uint32_t)port << 16) ^ (uint32_t)s->lport;
+    if (s->iss == 0) s->iss = 0x12345678u;
+    s->snd_una = s->iss;
+    s->snd_nxt = s->iss;
+
+    arp_ms = timeout_ms < 500 ? timeout_ms : 500;
+    if (!arp_cache_lookup(ip)) {
+        if (!wait_arp(ip, arp_ms)) return -1;
+    }
+
+    s->state = TCP_SYN_SENT;
+    (void)tcp_start_segment(s, TCPF_SYN, 0, 0);
+
+    t0 = nwos_ticks();
+    while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+        net_poll();
+        if (s->state == TCP_ESTABLISHED) return 0;
+        if (s->state == TCP_CLOSED || s->error) break;
+        __asm__ __volatile__("pause");
+        if (++spins > 50000000u) break;
+    }
+    s->state = TCP_CLOSED;
+    s->tx_pending = 0;
+    s->error = 1;
+    return -1;
+}
+
+int net_tcp_send(int sock, const void *data, int len, int timeout_ms)
+{
+    tcp_sock_t *s;
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t t0, spins = 0;
+    int sent = 0;
+
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) return -1;
+    s = &tcp_socks[sock];
+    if (!s->used) return -1;
+    if (len == 0) return 0;
+    if (len < 0 || !data) return -1;
+    if (timeout_ms <= 0) timeout_ms = 2000;
+
+    t0 = nwos_ticks();
+    while (sent < len) {
+        int chunk;
+        if (s->error) return -1;
+        if (s->state != TCP_ESTABLISHED && s->state != TCP_CLOSE_WAIT) return -1;
+        if ((uint32_t)(nwos_ticks() - t0) >= (uint32_t)timeout_ms) return -1;
+
+        if (s->tx_pending) {
+            net_poll();
+            __asm__ __volatile__("pause");
+            if (++spins > 50000000u) return -1;
+            continue;
+        }
+        if (s->snd_wnd == 0) {
+            net_poll();
+            __asm__ __volatile__("pause");
+            if (++spins > 50000000u) return -1;
+            continue;
+        }
+
+        chunk = len - sent;
+        if (chunk > TCP_MSS) chunk = TCP_MSS;
+        if ((uint32_t)chunk > s->snd_wnd) chunk = (int)s->snd_wnd;
+        if (chunk <= 0) chunk = 1;
+        (void)tcp_start_segment(s, (uint8_t)(TCPF_ACK | TCPF_PSH), p + sent, chunk);
+        sent += chunk;
+
+        /* Wait until this segment is acknowledged (or retransmitted by timers). */
+        while (s->tx_pending && !s->error &&
+               (uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+            net_poll();
+            __asm__ __volatile__("pause");
+            if (++spins > 50000000u) break;
+        }
+        if (s->error || s->tx_pending) return -1;
+    }
+    return sent;
+}
+
+int net_tcp_recv(int sock, void *buf, int maxlen, int timeout_ms)
+{
+    tcp_sock_t *s;
+    uint8_t *out = (uint8_t *)buf;
+    uint32_t t0, spins = 0;
+
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) return -1;
+    s = &tcp_socks[sock];
+    if (!s->used) return -1;
+    if (maxlen <= 0) return 0;
+    if (!buf) return -1;
+    if (timeout_ms <= 0) timeout_ms = 2000;
+
+    t0 = nwos_ticks();
+    for (;;) {
+        if (s->rx_count > 0) {
+            int n = s->rx_count < maxlen ? s->rx_count : maxlen;
+            int i;
+            for (i = 0; i < n; i++) {
+                out[i] = s->rx_buf[s->rx_tail];
+                s->rx_tail = (s->rx_tail + 1) % TCP_RX_SIZE;
+            }
+            s->rx_count -= n;
+            return n;
+        }
+        if (s->error) return -1;
+        if (s->rx_eof) return 0;
+        if (s->state == TCP_CLOSED) return -1;
+        if ((uint32_t)(nwos_ticks() - t0) >= (uint32_t)timeout_ms) return -1;
+        net_poll();
+        __asm__ __volatile__("pause");
+        if (++spins > 50000000u) return -1;
+    }
+}
+
+int net_tcp_close(int sock, int timeout_ms)
+{
+    tcp_sock_t *s;
+    uint32_t t0, spins = 0;
+    int ok = 0;
+
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) return -1;
+    s = &tcp_socks[sock];
+    if (!s->used) return -1;
+    if (timeout_ms <= 0) timeout_ms = 2000;
+
+    if (s->state == TCP_CLOSED) {
+        ok = !s->error;
+        s->used = 0;
+        return ok ? 0 : -1;
+    }
+    if (s->state == TCP_SYN_SENT) {
+        s->state = TCP_CLOSED;
+        s->tx_pending = 0;
+        s->used = 0;
+        return -1;
+    }
+
+    t0 = nwos_ticks();
+    while (s->tx_pending && !s->error &&
+           s->state != TCP_FIN_WAIT_1 && s->state != TCP_FIN_WAIT_2 &&
+           s->state != TCP_CLOSING && s->state != TCP_LAST_ACK &&
+           (uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+        net_poll();
+        __asm__ __volatile__("pause");
+        if (++spins > 50000000u) break;
+    }
+    if (s->tx_pending && (s->state == TCP_ESTABLISHED || s->state == TCP_CLOSE_WAIT)) {
+        s->state = TCP_CLOSED;
+        s->tx_pending = 0;
+        s->used = 0;
+        return -1;
+    }
+
+    if (s->state == TCP_ESTABLISHED || s->state == TCP_CLOSE_WAIT) {
+        (void)tcp_start_segment(s, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
+        if (s->state == TCP_ESTABLISHED) s->state = TCP_FIN_WAIT_1;
+        else s->state = TCP_LAST_ACK;
+    }
+
+    while ((uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+        net_poll();
+        if (s->state == TCP_CLOSED) { ok = !s->error; break; }
+        if (s->state == TCP_TIME_WAIT) {
+            uint32_t tw0 = nwos_ticks();
+            uint32_t tw_spins = 0;
+            while ((uint32_t)(nwos_ticks() - tw0) < 200u &&
+                   (uint32_t)(nwos_ticks() - t0) < (uint32_t)timeout_ms) {
+                net_poll();
+                if (s->state != TCP_TIME_WAIT) break;
+                __asm__ __volatile__("pause");
+                if (++tw_spins > 10000000u) break;
+            }
+            ok = !s->error;
+            break;
+        }
+        if (s->error) break;
+        __asm__ __volatile__("pause");
+        if (++spins > 50000000u) break;
+    }
+
+    if (s->state == TCP_TIME_WAIT) ok = !s->error;
+    s->state = TCP_CLOSED;
+    s->tx_pending = 0;
+    s->used = 0;
+    return ok ? 0 : -1;
+}
+
+void net_tcp_abort(int sock)
+{
+    tcp_sock_t *s;
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) return;
+    s = &tcp_socks[sock];
+    if (!s->used) return;
+    if (s->state != TCP_CLOSED && s->state != TCP_SYN_SENT &&
+        s->state != TCP_TIME_WAIT) {
+        (void)tcp_send_seg(s->rip, s->rport, s->lport, s->snd_nxt, s->rcv_nxt,
+                           (uint8_t)(TCPF_RST | TCPF_ACK), 0, 0);
+    }
+    s->state = TCP_CLOSED;
+    s->tx_pending = 0;
+    s->used = 0;
+}
+
+int net_tcp_state(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) return -1;
+    if (!tcp_socks[sock].used) return -1;
+    return (int)tcp_socks[sock].state;
 }
 
 int net_ping(uint32_t ip, uint16_t seq, int timeout_ms, int *rtt_ms, int *ttl) {
@@ -894,12 +1320,11 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
 {
     uint32_t ip;
     uint32_t t_start;
-    uint32_t t0;
-    uint32_t spins;
     uint8_t req[512];
     int reqlen = 0;
+    int sock, total = 0;
     const char *p;
-    const uint32_t TOTAL_TIMEOUT_MS = 2000u; /* whole request, never reset */
+    const uint32_t TOTAL_TIMEOUT_MS = 3000u; /* whole request, never reset */
 
     if (!g_nic_ok || !host_ip || !path || !out_buf || max_len <= 1) return -1;
     if (!net_parse_ip(host_ip, &ip)) return -1;
@@ -907,51 +1332,16 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
     out_buf[0] = 0;
     t_start = nwos_ticks();
 
-    /* Resolve destination MAC (ARP) before sending TCP packets.
-     * For QEMU SLIRP gateway we have a fallback MAC; keep this short. */
-    if (!wait_arp(ip, 300)) {
-        /* One quick retry; do not block long. */
-        if ((uint32_t)(nwos_ticks() - t_start) >= TOTAL_TIMEOUT_MS || !wait_arp(ip, 200)) return -1;
-    }
+    sock = net_tcp_socket();
+    if (sock < 0) return -1;
 
-    /* Initialize single TCP connection */
-    g_tcp.state = TCP_CLOSED;
-    g_tcp.rip = ip;
-    g_tcp.rport = port;
-    g_tcp.lport = (uint16_t)(40000u + (uint16_t)(nwos_ticks() & 0x3FFFu));
-    if (g_tcp.lport < 1024) g_tcp.lport = 40000;
-    g_tcp.snd_nxt = 0x12345678u ^ ((uint32_t)nwos_ticks() << 8) ^ (ip ^ ((uint32_t)port << 16));
-    g_tcp.rcv_nxt = 0;
-    g_tcp.rx_buf = (uint8_t *)out_buf;
-    g_tcp.rx_max = max_len - 1;
-    g_tcp.rx_len = 0;
-    g_tcp.rx_done = 0;
-
-    /* 3-way handshake: SYN */
-    g_tcp.state = TCP_SYN_SENT;
-    if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
-        /* One retry after ARP refresh in case MAC resolution raced. */
-        if (!wait_arp(ip, 200)) { g_tcp.state = TCP_CLOSED; g_tcp.rx_buf = 0; return -1; }
-        if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, 0, TCPF_SYN, 0, 0) < 0) {
-            g_tcp.state = TCP_CLOSED;
-            g_tcp.rx_buf = 0;
+    {
+        uint32_t elapsed = (uint32_t)(nwos_ticks() - t_start);
+        int rem_ms = elapsed >= TOTAL_TIMEOUT_MS ? 1 : (int)(TOTAL_TIMEOUT_MS - elapsed);
+        if (net_tcp_connect(sock, ip, port, rem_ms) < 0) {
+            net_tcp_abort(sock);
             return -1;
         }
-    }
-
-    /* Wait for SYN-ACK -> ACK (handled in handle_tcp), bounded by total timeout. */
-    spins = 0;
-    while ((uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
-        net_poll();
-        if (g_tcp.state == TCP_ESTABLISHED) break;
-        if (g_tcp.state == TCP_CLOSED) { g_tcp.rx_buf = 0; return -1; }
-        __asm__ __volatile__("pause");
-        if (++spins > 2000000u) { /* safety: avoid hard lock if ticks stall */ }
-    }
-    if (g_tcp.state != TCP_ESTABLISHED) {
-        g_tcp.state = TCP_CLOSED;
-        g_tcp.rx_buf = 0;
-        return -1;
     }
 
     /* Build HTTP/1.0 GET request */
@@ -967,66 +1357,27 @@ int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf
         for (p = s; *p && reqlen < (int)sizeof(req) - 1; p++) req[reqlen++] = (uint8_t)*p;
     }
 
-    /* Send request data */
-    if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
-                     (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
-        if (!wait_arp(ip, 200)) { g_tcp.state = TCP_CLOSED; g_tcp.rx_buf = 0; return -1; }
-        if (tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport, g_tcp.snd_nxt, g_tcp.rcv_nxt,
-                         (uint8_t)(TCPF_ACK | TCPF_PSH), req, reqlen) < 0) {
-            g_tcp.state = TCP_CLOSED;
-            g_tcp.rx_buf = 0;
+    {
+        uint32_t elapsed = (uint32_t)(nwos_ticks() - t_start);
+        int rem_ms = elapsed >= TOTAL_TIMEOUT_MS ? 1 : (int)(TOTAL_TIMEOUT_MS - elapsed);
+        if (net_tcp_send(sock, req, reqlen, rem_ms) != reqlen) {
+            net_tcp_abort(sock);
             return -1;
         }
     }
-    g_tcp.snd_nxt += (uint32_t)reqlen;
 
-    /* Receive response until FIN/RST, buffer full, or total timeout (2s, not reset). */
-    spins = 0;
-    while ((uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
-        net_poll();
-        if (g_tcp.rx_done) break;              /* FIN/RST received by TCP handler */
-        if (g_tcp.state == TCP_CLOSED) break;  /* RST/closed */
-        if (g_tcp.rx_len >= g_tcp.rx_max) break; /* buffer full */
-        __asm__ __volatile__("pause");
-        if (++spins > 40000000u) {
-            /* Safety only: if PIT ticks are stalled, do not hang forever.
-             * If we already got some data, return it; otherwise keep waiting a bit via tick check. */
-            break;
-        }
+    /* Receive response until FIN/RST, buffer full, or total timeout. */
+    while (total < max_len - 1) {
+        uint32_t elapsed = (uint32_t)(nwos_ticks() - t_start);
+        int rem_ms, n;
+        if (elapsed >= TOTAL_TIMEOUT_MS) break;
+        rem_ms = (int)(TOTAL_TIMEOUT_MS - elapsed);
+        n = net_tcp_recv(sock, out_buf + total, max_len - 1 - total, rem_ms);
+        if (n > 0) { total += n; continue; }
+        break; /* 0 = FIN/EOF, -1 = timeout/error */
     }
 
-    /* Graceful close if peer hasn't closed us yet. Keep it short and bounded. */
-    if (g_tcp.state == TCP_ESTABLISHED) {
-        (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
-                           g_tcp.snd_nxt, g_tcp.rcv_nxt, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
-        g_tcp.snd_nxt += 1;
-        g_tcp.state = TCP_FIN_WAIT;
-        t0 = nwos_ticks();
-        spins = 0;
-        while ((uint32_t)(nwos_ticks() - t0) < 150u && (uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
-            net_poll();
-            if (g_tcp.state == TCP_CLOSED || g_tcp.rx_done) break;
-            __asm__ __volatile__("pause");
-            if (++spins > 1000000u) break;
-        }
-    } else if (g_tcp.state == TCP_CLOSE_WAIT) {
-        /* Peer sent FIN (common for HTTP/1.0). ACK already sent by handler; send our FIN. */
-        (void)tcp_send_seg(g_tcp.rip, g_tcp.rport, g_tcp.lport,
-                           g_tcp.snd_nxt, g_tcp.rcv_nxt, (uint8_t)(TCPF_FIN | TCPF_ACK), 0, 0);
-        g_tcp.snd_nxt += 1;
-        g_tcp.state = TCP_FIN_WAIT;
-        t0 = nwos_ticks();
-        spins = 0;
-        while ((uint32_t)(nwos_ticks() - t0) < 150u && (uint32_t)(nwos_ticks() - t_start) < TOTAL_TIMEOUT_MS) {
-            net_poll();
-            if (g_tcp.state == TCP_CLOSED || g_tcp.rx_done) break;
-            __asm__ __volatile__("pause");
-            if (++spins > 1000000u) break;
-        }
-    }
-
-    out_buf[g_tcp.rx_len] = 0;
-    g_tcp.state = TCP_CLOSED;
-    g_tcp.rx_buf = 0;
-    return g_tcp.rx_len;
+    out_buf[total] = 0;
+    (void)net_tcp_close(sock, 300);
+    return total;
 }

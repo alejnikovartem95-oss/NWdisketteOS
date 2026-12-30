@@ -14,7 +14,16 @@ int net_ping(uint32_t ip, uint16_t seq, int timeout_ms, int *rtt_ms, int *ttl);
 int net_dns(const char *name, uint32_t *ip, int timeout_ms);
 void net_poll(void);
 
-/* Minimal TCP / HTTP client (QEMU usernet friendly) */
+/* Reliable polled TCP sockets (retransmission + graceful 4-way close) */
+int net_tcp_socket(void);
+int net_tcp_connect(int sock, uint32_t ip, uint16_t port, int timeout_ms);
+int net_tcp_send(int sock, const void *data, int len, int timeout_ms);
+int net_tcp_recv(int sock, void *buf, int maxlen, int timeout_ms);
+int net_tcp_close(int sock, int timeout_ms);
+void net_tcp_abort(int sock);
+int net_tcp_state(int sock);
+
+/* HTTP client on top of the TCP socket API (QEMU usernet friendly) */
 int http_get(const char *host_ip, uint16_t port, const char *path, char *out_buf, int max_len);
 
 #endif
