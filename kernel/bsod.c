@@ -121,10 +121,68 @@ static void bsod_kind_info(int kind, const char **tag, const char **title,
     }
 }
 
+static int bsod_margin(int sw)
+{
+    return sw >= 900 ? 48 : 16;
+}
+
+static int bsod_max_chars(int x)
+{
+    int sw = g_sw > 0 ? g_sw : 800;
+    int mc = (sw - bsod_margin(sw) - x) / 16;
+    if (mc < 8) mc = 8;
+    return mc;
+}
+
+/* Scale-2 text wrapping so long BSOD/POST lines never leave the screen. */
+static int bsod_wrap_draw(int x, int y, const char *s, uint32_t color,
+                          int max_chars, int line_h)
+{
+    if (!s || max_chars <= 0) return y;
+    while (*s) {
+        int n = 0, k, i;
+        char buf[192];
+        while (s[n] && n < max_chars) n++;
+        if (s[n]) {
+            k = n;
+            while (k > 0 && s[k] != ' ') k--;
+            if (k > 0) n = k;
+        }
+        if (n <= 0) break;
+        if (n > 191) n = 191;
+        for (i = 0; i < n; i++) buf[i] = s[i];
+        buf[n] = 0;
+        draw_text_t(x, y, buf, color, 2);
+        y += line_h;
+        s += n;
+        while (*s == ' ') s++;
+    }
+    return y;
+}
+
+static int bsod_wrap_count(const char *s, int max_chars)
+{
+    int lines = 0;
+    if (!s || max_chars <= 0) return 0;
+    while (*s) {
+        int n = 0, k;
+        while (s[n] && n < max_chars) n++;
+        if (s[n]) {
+            k = n;
+            while (k > 0 && s[k] != ' ') k--;
+            if (k > 0) n = k;
+        }
+        if (n <= 0) break;
+        lines++;
+        s += n;
+        while (*s == ' ') s++;
+    }
+    return lines;
+}
+
 static void bsod_line(int x, int *y, const char *text, uint32_t color)
 {
-    draw_text_t(x, *y, text, color, 1);
-    *y += 22;
+    *y = bsod_wrap_draw(x, *y, text, color, bsod_max_chars(x), 22);
 }
 
 static void bsod_draw(int kind, const char *title, const char *detail,
@@ -134,9 +192,10 @@ static void bsod_draw(int kind, const char *title, const char *detail,
     uint32_t accent;
     int sw = g_sw > 0 ? g_sw : 800;
     int sh = g_sh > 0 ? g_sh : 600;
-    int margin = sw >= 900 ? 64 : 32;
+    int margin = bsod_margin(sw);
+    int sub_x = margin + 96;
     int y;
-    char line[128];
+    char line[160];
     char hx[12];
 
     bsod_kind_info(kind, &tag, &def_title, &hint, &accent);
@@ -145,19 +204,19 @@ static void bsod_draw(int kind, const char *title, const char *detail,
     fill_screen(0x082A75u);
     fill_rect(0, 0, sw, 8, accent);
     fill_rect(0, 8, sw, 52, 0x051A4Du);
-    draw_text_t(margin, 26, "NWdisketteOS v1.0  -  Blue Screen of Death", 0xDCE9FFu, 1);
+    draw_text_t(margin, 22, "NWdisketteOS - Blue Screen of Death", 0xDCE9FFu, 2);
     {
-        int tx = sw - margin - k_strlen(tag) * 8;
+        int tx = sw - margin - k_strlen(tag) * 16;
         if (tx < margin) tx = margin;
-        draw_text_t(tx, 26, tag, accent, 1);
+        draw_text_t(tx, 22, tag, accent, 2);
     }
-    draw_text_t(margin, 82, ":(", 0xFFFFFFu, 4);
-    draw_text_t(margin + 96, 84, title, 0xFFFFFFu, 2);
-    draw_text_t(margin + 96, 114,
-                "The system has been stopped to prevent data corruption.",
-                0xC7D7FFu, 1);
-    fill_rect(margin, 142, sw - margin * 2, 1, 0x6EA8FFu);
-    y = 160;
+    draw_text_t(margin, 70, ":(", 0xFFFFFFu, 4);
+    draw_text_t(sub_x, 72, title, 0xFFFFFFu, 2);
+    (void)bsod_wrap_draw(sub_x, 94,
+                         "System halted to prevent data corruption.",
+                         0xC7D7FFu, bsod_max_chars(sub_x), 20);
+    fill_rect(margin, 120, sw - margin * 2, 1, 0x6EA8FFu);
+    y = 128;
 
     if (kind == BSOD_KIND_EXCEPTION && regs) {
         line[0] = 0;
@@ -180,21 +239,21 @@ static void bsod_draw(int kind, const char *title, const char *detail,
         bsod_hex(hx, regs->eflags); k_append(line, hx);
         bsod_line(margin, &y, line, 0xFFFFFFu);
 
-        bsod_kv(line, "CR2 (fault address): ", regs->cr2);
+        bsod_kv(line, "CR2: ", regs->cr2);
         bsod_line(margin, &y, line, 0xFFFFFFu);
 
         line[0] = 0;
         k_append(line, "EAX="); bsod_hex(hx, regs->eax); k_append(line, hx);
-        k_append(line, "  EBX="); bsod_hex(hx, regs->ebx); k_append(line, hx);
-        k_append(line, "  ECX="); bsod_hex(hx, regs->ecx); k_append(line, hx);
-        k_append(line, "  EDX="); bsod_hex(hx, regs->edx); k_append(line, hx);
+        k_append(line, " EBX="); bsod_hex(hx, regs->ebx); k_append(line, hx);
+        k_append(line, " ECX="); bsod_hex(hx, regs->ecx); k_append(line, hx);
+        k_append(line, " EDX="); bsod_hex(hx, regs->edx); k_append(line, hx);
         bsod_line(margin, &y, line, 0xDCE9FFu);
 
         line[0] = 0;
         k_append(line, "ESI="); bsod_hex(hx, regs->esi); k_append(line, hx);
-        k_append(line, "  EDI="); bsod_hex(hx, regs->edi); k_append(line, hx);
-        k_append(line, "  EBP="); bsod_hex(hx, regs->ebp); k_append(line, hx);
-        k_append(line, "  ESP="); bsod_hex(hx, regs->esp); k_append(line, hx);
+        k_append(line, " EDI="); bsod_hex(hx, regs->edi); k_append(line, hx);
+        k_append(line, " EBP="); bsod_hex(hx, regs->ebp); k_append(line, hx);
+        k_append(line, " ESP="); bsod_hex(hx, regs->esp); k_append(line, hx);
         bsod_line(margin, &y, line, 0xDCE9FFu);
     } else {
         if (detail && detail[0]) {
@@ -211,63 +270,64 @@ static void bsod_draw(int kind, const char *title, const char *detail,
                 line[0] = 0;
                 k_append(line, "EIP: ");
                 bsod_hex(hx, regs->eip); k_append(line, hx);
-                k_append(line, "  ESP: ");
+                k_append(line, " ESP: ");
                 bsod_hex(hx, regs->esp); k_append(line, hx);
-                k_append(line, "  EBP: ");
+                k_append(line, " EBP: ");
                 bsod_hex(hx, regs->ebp); k_append(line, hx);
                 bsod_line(margin, &y, line, 0xDCE9FFu);
             }
-            bsod_line(margin, &y, "Type: explicit kernel_panic() (no CPU exception frame).", 0xC7D7FFu);
+            bsod_line(margin, &y, "Type: kernel_panic() (no CPU exception frame).", 0xC7D7FFu);
         } else if (kind == BSOD_KIND_MEMORY) {
             uint32_t total = 0, used = 0, freeb = 0;
             kmem_stats(&total, &used, &freeb);
             line[0] = 0;
             k_append(line, "Heap total: "); k_append_uint(line, total / 1024u); k_append(line, " KB");
-            k_append(line, "  used: "); k_append_uint(line, used / 1024u); k_append(line, " KB");
-            k_append(line, "  free: "); k_append_uint(line, freeb / 1024u); k_append(line, " KB");
+            k_append(line, " used: "); k_append_uint(line, used / 1024u); k_append(line, " KB");
+            k_append(line, " free: "); k_append_uint(line, freeb / 1024u); k_append(line, " KB");
             bsod_line(margin, &y, line, 0xDCE9FFu);
             bsod_line(margin, &y, "Check: kmalloc() returned 0 or heap metadata is invalid.", 0xC7D7FFu);
         } else if (kind == BSOD_KIND_STORAGE) {
-            bsod_line(margin, &y, "Device: FDD0 / NWFS directory LBA 600, data LBA 601..728.", 0xDCE9FFu);
-            bsod_line(margin, &y, "Check: floppy media, FDC retries, nwsh 'fsck', Boot Menu recovery.", 0xC7D7FFu);
+            bsod_line(margin, &y, "Device: FDD0 / NWFS LBA 600, data 601..728.", 0xDCE9FFu);
+            bsod_line(margin, &y, "Check: floppy, FDC retries, nwsh fsck, Boot Menu recovery.", 0xC7D7FFu);
         } else if (kind == BSOD_KIND_BOOT) {
             line[0] = 0;
             k_append(line, "Video: "); k_append_uint(line, (uint32_t)g_fb_w);
             k_append_ch(line, 'x'); k_append_uint(line, (uint32_t)g_fb_h);
-            k_append(line, "  pitched "); k_append_uint(line, g_fb_pitch);
+            k_append(line, " pitched "); k_append_uint(line, g_fb_pitch);
             k_append(line, " bytes");
             bsod_line(margin, &y, line, 0xDCE9FFu);
-            bsod_line(margin, &y, "Check: Boot Menu -> Recovery tools / File recovery / Disk scan.", 0xC7D7FFu);
+            bsod_line(margin, &y, "Check: Boot Menu -> Recovery tools / Disk scan.", 0xC7D7FFu);
         } else if (kind == BSOD_KIND_NETWORK) {
             line[0] = 0;
             k_append(line, "NIC: "); k_append(line, g_nic_ok ? g_nic_name : "not detected");
-            k_append(line, "  PCI devices: "); k_append_uint(line, (uint32_t)g_pci_count);
+            k_append(line, " PCI devices: "); k_append_uint(line, (uint32_t)g_pci_count);
             bsod_line(margin, &y, line, 0xDCE9FFu);
-            bsod_line(margin, &y, "Check: RTL8139, QEMU user network, DHCP/IP settings.", 0xC7D7FFu);
+            bsod_line(margin, &y, "Check: RTL8139, network config, DHCP/IP settings.", 0xC7D7FFu);
         } else if (kind == BSOD_KIND_GUI) {
             line[0] = 0;
             k_append(line, "Video mode: "); k_append_uint(line, (uint32_t)g_fb_w);
             k_append_ch(line, 'x'); k_append_uint(line, (uint32_t)g_fb_h);
-            k_append(line, "  logical "); k_append_uint(line, (uint32_t)g_sw);
+            k_append(line, " logical "); k_append_uint(line, (uint32_t)g_sw);
             k_append_ch(line, 'x'); k_append_uint(line, (uint32_t)g_sh);
             bsod_line(margin, &y, line, 0xDCE9FFu);
-            bsod_line(margin, &y, "Check: reboot or try Safe Mode (800x600, minimal drivers).", 0xC7D7FFu);
+            bsod_line(margin, &y, "Check: reboot or try Safe Mode (800x600).", 0xC7D7FFu);
         } else {
             bsod_line(margin, &y, "The kernel could not recover from this condition.", 0xC7D7FFu);
         }
     }
 
-    draw_text_t(margin, sh - 100, hint, 0xB9D7FFu, 1);
-    draw_text_t(margin, sh - 70,
-                "Press R or Enter to reboot. Any other key halts the system.",
-                0xFFFFFFu, 1);
+    (void)bsod_wrap_draw(margin, sh - 100, hint, 0xB9D7FFu,
+                         bsod_max_chars(margin), 20);
+    draw_text_t(margin, sh - 48,
+                "Press R/Enter to reboot. Any other key halts.",
+                0xFFFFFFu, 2);
     line[0] = 0;
-    k_append(line, "Ticks: "); k_append_uint(line, ms_now());
-    k_append(line, " ms   Video: "); k_append_uint(line, (uint32_t)g_fb_w);
+    k_append(line, "T: "); k_append_uint(line, ms_now());
+    k_append(line, "ms  V: "); k_append_uint(line, (uint32_t)g_fb_w);
     k_append_ch(line, 'x'); k_append_uint(line, (uint32_t)g_fb_h);
-    k_append(line, "   Kernel: "); k_append_uint(line, kernel_size_bytes());
-    k_append(line, " bytes");
-    draw_text_t(margin, sh - 36, line, 0x8FB8FFu, 1);
+    k_append(line, "  K: "); k_append_uint(line, kernel_size_bytes());
+    k_append(line, "B");
+    draw_text_t(margin, sh - 22, line, 0x8FB8FFu, 2);
     swap_buffers();
 }
 
@@ -285,8 +345,9 @@ static void bsod_post_draw(const bsod_post_info_t *info, const char *notice,
 {
     int sw = g_sw > 0 ? g_sw : 800;
     int sh = g_sh > 0 ? g_sh : 600;
-    int margin = sw >= 900 ? 64 : 32;
-    int y;
+    int margin = bsod_margin(sw);
+    int sub_x = margin + 96;
+    int y, box_y, box_h, opt_max, lines;
     const char *title = "POST COMPONENT FAILURE";
     const char *component = "unknown component";
     const char *detail = "component check failed";
@@ -301,21 +362,21 @@ static void bsod_post_draw(const bsod_post_info_t *info, const char *notice,
     fill_screen(0x082A75u);
     fill_rect(0, 0, sw, 8, 0xFF6B6Bu);
     fill_rect(0, 8, sw, 52, 0x051A4Du);
-    draw_text_t(margin, 26, "NWdisketteOS v1.0  -  POST Failure / Blue Screen", 0xDCE9FFu, 1);
+    draw_text_t(margin, 22, "NWdisketteOS - POST Failure / BSOD", 0xDCE9FFu, 2);
     {
         const char *tag = "POST";
-        int tx = sw - margin - k_strlen(tag) * 8;
+        int tx = sw - margin - k_strlen(tag) * 16;
         if (tx < margin) tx = margin;
-        draw_text_t(tx, 26, tag, 0xFF9B9Bu, 1);
+        draw_text_t(tx, 22, tag, 0xFF9B9Bu, 2);
     }
-    draw_text_t(margin, 82, ":(", 0xFFFFFFu, 4);
-    draw_text_t(margin + 96, 84, title, 0xFFFFFFu, 2);
-    draw_text_t(margin + 96, 114,
-                "A component failed the Power-On Self-Test.",
-                0xC7D7FFu, 1);
-    fill_rect(margin, 142, sw - margin * 2, 1, 0x6EA8FFu);
+    draw_text_t(margin, 70, ":(", 0xFFFFFFu, 4);
+    draw_text_t(sub_x, 72, title, 0xFFFFFFu, 2);
+    (void)bsod_wrap_draw(sub_x, 94,
+                         "A component failed the Power-On Self-Test.",
+                         0xC7D7FFu, bsod_max_chars(sub_x), 20);
+    fill_rect(margin, 134, sw - margin * 2, 1, 0x6EA8FFu);
 
-    y = 160;
+    y = 142;
     line[0] = 0;
     k_append(line, "Component: ");
     k_append(line, component);
@@ -330,31 +391,39 @@ static void bsod_post_draw(const bsod_post_info_t *info, const char *notice,
     bsod_line(margin, &y, line, 0xFFFFFFu);
 
     if (info && info->critical) {
-        bsod_line(margin, &y, "Status: CRITICAL - continuing without it is blocked.", 0xFF9B9Bu);
+        bsod_line(margin, &y, "Status: CRITICAL (cannot skip).", 0xFF9B9Bu);
     } else {
-        bsod_line(margin, &y, "Status: NON-CRITICAL - can be disabled and skipped.", 0x86EFACu);
+        bsod_line(margin, &y, "Status: NON-CRITICAL (can skip).", 0x86EFACu);
     }
 
-    y += 8;
-    fill_rect(margin, y, sw - margin * 2, 124, 0x061E55u);
-    draw_rect(margin, y, sw - margin * 2, 124, 0x6EA8FFu);
-    y += 14;
-    draw_text_t(margin + 14, y, BSOD_POST_OPT1, 0xFFFFFFu, 1);
-    y += 26;
-    draw_text_t(margin + 14, y, BSOD_POST_OPT2,
-                (info && info->critical) ? 0x8FA8D8u : 0xFFFFFFu, 1);
-    y += 26;
-    draw_text_t(margin + 14, y, "[3] Reboot", 0xFFFFFFu, 1);
-    y += 26;
-    draw_text_t(margin + 14, y, "[4] Power Off", 0xFFFFFFu, 1);
+    y += 6;
+    opt_max = bsod_max_chars(margin + 14);
+    lines = bsod_wrap_count(BSOD_POST_OPT1, opt_max) +
+            bsod_wrap_count(BSOD_POST_OPT2, opt_max) + 2;
+    box_h = 16 + lines * 22;
+    box_y = y;
+    fill_rect(margin, box_y, sw - margin * 2, box_h, 0x061E55u);
+    draw_rect(margin, box_y, sw - margin * 2, box_h, 0x6EA8FFu);
+    y = box_y + 8;
+    y = bsod_wrap_draw(margin + 14, y, BSOD_POST_OPT1, 0xFFFFFFu, opt_max, 22);
+    y = bsod_wrap_draw(margin + 14, y, BSOD_POST_OPT2,
+                       (info && info->critical) ? 0x8FA8D8u : 0xFFFFFFu,
+                       opt_max, 22);
+    draw_text_t(margin + 14, y, "[3] Reboot", 0xFFFFFFu, 2);
+    y += 22;
+    draw_text_t(margin + 14, y, "[4] Power Off", 0xFFFFFFu, 2);
+    y = box_y + box_h + 10;
 
-    y += 34;
     if (notice && notice[0]) {
-        fill_rect(margin, y - 5, sw - margin * 2, 22, 0x051A4Du);
-        draw_text_t(margin + 8, y, notice, notice_color, 1);
+        int nl = bsod_wrap_count(notice, bsod_max_chars(margin + 8));
+        if (nl < 1) nl = 1;
+        fill_rect(margin, y - 2, sw - margin * 2, nl * 22 + 6, 0x051A4Du);
+        (void)bsod_wrap_draw(margin + 8, y + 1, notice, notice_color,
+                             bsod_max_chars(margin + 8), 22);
     }
 
-    draw_text_t(margin, sh - 36, "Select a recovery action with keys 1-4.", 0x8FB8FFu, 1);
+    draw_text_t(margin, sh - 22, "Select a recovery action with keys 1-4.",
+                0x8FB8FFu, 2);
     swap_buffers();
 }
 

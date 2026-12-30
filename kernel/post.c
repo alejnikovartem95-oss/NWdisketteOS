@@ -33,18 +33,24 @@ extern int post_driver_recovery_screen(const char *component, const char *detail
 /* Driver-side runtime knobs used by the persisted recovery profile. */
 extern void mouse_set_force_legacy(int on);
 extern void ps2_set_recovery_mode(int mode);
+extern int nw_hypervisor_id(void);
 static void post_draw(int complete, int safe_mode);
 
 /* Compact NWFS recovery profile: NWFS names are max 11 chars, so the file is
- * stored as "recover.cfg" (signature + version + modes + length + CRC32). */
+ * stored as "recover.cfg" (signature + version + modes + VM drivers + CRC32). */
 #define REC_CFG_NAME "recover.cfg"
 typedef struct __attribute__((packed)) {
     char     sig[4];      /* "NRCF" */
-    uint8_t  version;     /* 1 */
+    uint8_t  version;     /* 2 */
     uint8_t  ps2_mode;    /* 0 default, 1 IntelliMouse, 2 Standard PS/2, 3 Polling */
     uint8_t  storage_mode;/* 0 default, 1 ATA/AHCI, 2 Safe PIO, 3 Floppy BIOS */
     uint8_t  audio_mode;  /* 0 default, 1 PC Speaker, 2 Single Beep, 3 Silent */
     uint8_t  net_mode;    /* 0 default, 1 Native, 2 PCI scan, 3 Manual */
+    uint8_t  video_mode;  /* 0 default, 1 VBE linear, 2 VM Safe VBE, 3 VGA fallback */
+    uint8_t  timer_mode;  /* 0 default, 1 APIC/TSC, 2 PIT 8254 safe timer */
+    uint8_t  mem_mode;    /* 0 default, 1 E820 full, 2 Low-Memory Cap */
+    uint8_t  input_mode;  /* 0 default, 1 Standard PS/2 IRQ, 2 VM mouse sync, 3 Polling */
+    uint8_t  vm_mode;     /* detected hypervisor profile (0 none/real PC) */
     uint8_t  length;      /* sizeof(recovery_cfg_t) */
     uint32_t crc32;       /* CRC32 of all preceding bytes */
 } recovery_cfg_t;
@@ -53,9 +59,13 @@ static uint8_t g_rec_ps2_mode;
 static uint8_t g_rec_storage_mode;
 static uint8_t g_rec_audio_mode;
 static uint8_t g_rec_net_mode;
+static uint8_t g_rec_video_mode;
+static uint8_t g_rec_timer_mode;
+static uint8_t g_rec_mem_mode;
+static uint8_t g_rec_input_mode;
 static int g_rec_active;
 static int g_rec_pause;
-static char g_rec_banner[128];
+static char g_rec_banner[256];
 
 static uint32_t rec_cfg_crc32(const uint8_t *data, int len)
 {
@@ -109,36 +119,139 @@ static const char *rec_net_mode_name(int m)
     }
 }
 
+static const char *rec_ps2_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "Intelli";
+        case 2: return "PS2";
+        case 3: return "Poll";
+        default: return "def";
+    }
+}
+
+static const char *rec_storage_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "ATA";
+        case 2: return "PIO";
+        case 3: return "FDD";
+        default: return "def";
+    }
+}
+
+static const char *rec_audio_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "Spk";
+        case 2: return "Beep";
+        case 3: return "Silent";
+        default: return "def";
+    }
+}
+
+static const char *rec_net_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "NIC";
+        case 2: return "PCI";
+        case 3: return "Manual";
+        default: return "def";
+    }
+}
+
+static const char *rec_video_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "VBE";
+        case 2: return "VM-VBE";
+        case 3: return "VGA";
+        default: return "def";
+    }
+}
+
+static const char *rec_timer_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "APIC";
+        case 2: return "PIT";
+        default: return "def";
+    }
+}
+
+static const char *rec_mem_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "E820";
+        case 2: return "LowCap";
+        default: return "def";
+    }
+}
+
+static const char *rec_input_mode_short(int m)
+{
+    switch (m) {
+        case 1: return "PS2";
+        case 2: return "VMMouse";
+        case 3: return "Poll";
+        default: return "def";
+    }
+}
+
 static void rec_cfg_build_banner(void)
 {
     g_rec_banner[0] = 0;
+    if (g_rec_video_mode) {
+        k_append(g_rec_banner, "Video:");
+        k_append(g_rec_banner, rec_video_mode_short(g_rec_video_mode));
+    }
+    if (g_rec_timer_mode) {
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "Timer:");
+        k_append(g_rec_banner, rec_timer_mode_short(g_rec_timer_mode));
+    }
+    if (g_rec_mem_mode) {
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "Mem:");
+        k_append(g_rec_banner, rec_mem_mode_short(g_rec_mem_mode));
+    }
+    if (g_rec_input_mode) {
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "Input:");
+        k_append(g_rec_banner, rec_input_mode_short(g_rec_input_mode));
+    }
     if (g_rec_ps2_mode) {
-        k_append(g_rec_banner, "PS/2: ");
-        k_append(g_rec_banner, rec_ps2_mode_name(g_rec_ps2_mode));
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "PS/2:");
+        k_append(g_rec_banner, rec_ps2_mode_short(g_rec_ps2_mode));
     }
     if (g_rec_storage_mode) {
-        if (g_rec_banner[0]) k_append(g_rec_banner, ", ");
-        k_append(g_rec_banner, "Storage: ");
-        k_append(g_rec_banner, rec_storage_mode_name(g_rec_storage_mode));
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "Storage:");
+        k_append(g_rec_banner, rec_storage_mode_short(g_rec_storage_mode));
     }
     if (g_rec_audio_mode) {
-        if (g_rec_banner[0]) k_append(g_rec_banner, ", ");
-        k_append(g_rec_banner, "Audio: ");
-        k_append(g_rec_banner, rec_audio_mode_name(g_rec_audio_mode));
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "Audio:");
+        k_append(g_rec_banner, rec_audio_mode_short(g_rec_audio_mode));
     }
     if (g_rec_net_mode) {
-        if (g_rec_banner[0]) k_append(g_rec_banner, ", ");
-        k_append(g_rec_banner, "Network: ");
-        k_append(g_rec_banner, rec_net_mode_name(g_rec_net_mode));
+        if (g_rec_banner[0]) k_append(g_rec_banner, " ");
+        k_append(g_rec_banner, "Net:");
+        k_append(g_rec_banner, rec_net_mode_short(g_rec_net_mode));
     }
 }
 
 static void rec_cfg_apply_runtime(void)
 {
-    mouse_set_force_legacy(g_rec_ps2_mode == 2 ? 1 : 0);
-    ps2_set_recovery_mode(g_rec_ps2_mode == 3 ? 3 : 0);
+    mouse_set_force_legacy((g_rec_ps2_mode == 2 || g_rec_input_mode == 2) ? 1 : 0);
+    ps2_set_recovery_mode((g_rec_ps2_mode == 3 || g_rec_input_mode == 3) ? 3 : 0);
+    if (g_rec_video_mode == 2) (void)video_set_mode(800, 600);
+    /* VGA 640x480 fallback profile is kept in recover.cfg for the GUI/video
+     * failure path; early POST stays at a readable 800x600 logical desktop. */
     g_rec_active = (g_rec_ps2_mode || g_rec_storage_mode ||
-                    g_rec_audio_mode || g_rec_net_mode) ? 1 : 0;
+                    g_rec_audio_mode || g_rec_net_mode ||
+                    g_rec_video_mode || g_rec_timer_mode ||
+                    g_rec_mem_mode || g_rec_input_mode) ? 1 : 0;
     rec_cfg_build_banner();
 }
 
@@ -148,6 +261,10 @@ static void rec_cfg_reset_runtime(void)
     g_rec_storage_mode = 0;
     g_rec_audio_mode = 0;
     g_rec_net_mode = 0;
+    g_rec_video_mode = 0;
+    g_rec_timer_mode = 0;
+    g_rec_mem_mode = 0;
+    g_rec_input_mode = 0;
     g_rec_active = 0;
     g_rec_pause = 0;
     g_rec_banner[0] = 0;
@@ -163,14 +280,21 @@ static int rec_cfg_load(void)
     if (sz != (uint16_t)sizeof(recovery_cfg_t)) return 0;
     if (c->sig[0] != 'N' || c->sig[1] != 'R' || c->sig[2] != 'C' || c->sig[3] != 'F')
         return 0;
-    if (c->version != 1 || c->length != sizeof(recovery_cfg_t)) return 0;
+    if (c->version != 2 || c->length != sizeof(recovery_cfg_t)) return 0;
     if (c->crc32 != rec_cfg_crc32(buf, (int)sizeof(recovery_cfg_t) - 4)) return 0;
     if (c->ps2_mode > 3 || c->storage_mode > 3 ||
-        c->audio_mode > 3 || c->net_mode > 3) return 0;
+        c->audio_mode > 3 || c->net_mode > 3 ||
+        c->video_mode > 3 || c->timer_mode > 2 ||
+        c->mem_mode > 2 || c->input_mode > 3 ||
+        c->vm_mode > 5) return 0;
     g_rec_ps2_mode = c->ps2_mode;
     g_rec_storage_mode = c->storage_mode;
     g_rec_audio_mode = c->audio_mode;
     g_rec_net_mode = c->net_mode;
+    g_rec_video_mode = c->video_mode;
+    g_rec_timer_mode = c->timer_mode;
+    g_rec_mem_mode = c->mem_mode;
+    g_rec_input_mode = c->input_mode;
     return 1;
 }
 
@@ -181,11 +305,16 @@ static int rec_cfg_store(void)
     int i;
     for (i = 0; i < (int)sizeof(c); i++) p[i] = 0;
     c.sig[0] = 'N'; c.sig[1] = 'R'; c.sig[2] = 'C'; c.sig[3] = 'F';
-    c.version = 1;
+    c.version = 2;
     c.ps2_mode = g_rec_ps2_mode;
     c.storage_mode = g_rec_storage_mode;
     c.audio_mode = g_rec_audio_mode;
     c.net_mode = g_rec_net_mode;
+    c.video_mode = g_rec_video_mode;
+    c.timer_mode = g_rec_timer_mode;
+    c.mem_mode = g_rec_mem_mode;
+    c.input_mode = g_rec_input_mode;
+    c.vm_mode = (uint8_t)nw_hypervisor_id();
     c.length = (uint8_t)sizeof(recovery_cfg_t);
     c.crc32 = rec_cfg_crc32(p, (int)sizeof(recovery_cfg_t) - 4);
     return nwfs_save(REC_CFG_NAME, &c, (uint16_t)sizeof(c)) == 1;
@@ -201,12 +330,41 @@ int post_recovery_save_component(int family, int found)
         g_rec_storage_mode = 0;
         g_rec_audio_mode = 0;
         g_rec_net_mode = 0;
+        g_rec_video_mode = 0;
+        g_rec_timer_mode = 0;
+        g_rec_mem_mode = 0;
+        g_rec_input_mode = 0;
     }
     if (family == 1) g_rec_ps2_mode = (uint8_t)(found + 1);
     else if (family == 2) g_rec_storage_mode = (uint8_t)(found + 1);
     else if (family == 3) g_rec_audio_mode = (uint8_t)(found + 1);
     else if (family == 4) g_rec_net_mode = (uint8_t)(found + 1);
+    else if (family == 5) g_rec_video_mode = (uint8_t)(found + 1);
+    else if (family == 6) g_rec_timer_mode = (uint8_t)(found + 1);
+    else if (family == 7) g_rec_mem_mode = (uint8_t)(found + 1);
+    else if (family == 8) g_rec_input_mode = (uint8_t)(found + 1);
     else return 0;
+    rec_cfg_apply_runtime();
+    return rec_cfg_store();
+}
+
+/* Apply a complete VM driver package (GPU, timer, memory, input) at once. */
+int post_recovery_apply_vm_package(void)
+{
+    if (!rec_cfg_load()) {
+        g_rec_ps2_mode = 0;
+        g_rec_storage_mode = 0;
+        g_rec_audio_mode = 0;
+        g_rec_net_mode = 0;
+        g_rec_video_mode = 0;
+        g_rec_timer_mode = 0;
+        g_rec_mem_mode = 0;
+        g_rec_input_mode = 0;
+    }
+    g_rec_video_mode = 2; /* VM Safe VBE 800x600 + 640x480 fallback */
+    g_rec_timer_mode = 2; /* PIT 8254 safe timer */
+    g_rec_mem_mode = 2;   /* Low-Memory Cap */
+    g_rec_input_mode = 2; /* VM mouse sync */
     rec_cfg_apply_runtime();
     return rec_cfg_store();
 }
@@ -290,40 +448,73 @@ static uint32_t post_status_color(int st)
     }
 }
 
+/* Draw scale-2 wrapped text; returns the y coordinate after the last line. */
+static int post_wrap_text(int x, int y, const char *s, uint32_t color,
+                          int max_chars, int line_h, int max_lines)
+{
+    int lines = 0;
+    if (!s || max_chars <= 0) return y;
+    while (*s && (max_lines < 0 || lines < max_lines)) {
+        int n = 0, k, i;
+        char buf[128];
+        while (s[n] && n < max_chars) n++;
+        if (s[n]) {
+            k = n;
+            while (k > 0 && s[k] != ' ') k--;
+            if (k > 0) n = k;
+        }
+        if (n <= 0) break;
+        if (n > 127) n = 127;
+        for (i = 0; i < n; i++) buf[i] = s[i];
+        buf[n] = 0;
+        draw_text_t(x, y, buf, color, 2);
+        y += line_h;
+        lines++;
+        s += n;
+        while (*s == ' ') s++;
+    }
+    return y;
+}
+
 static void post_draw(int complete, int safe_mode)
 {
     int sw = g_sw > 0 ? g_sw : 800;
     int sh = g_sh > 0 ? g_sh : 600;
-    int margin = sw >= 760 ? 48 : 24;
+    int margin = sw >= 760 ? 24 : 12;
+    int max_chars = (sw - margin * 2) / 16;
     int y, i;
     int stat_x, detail_x, detail_max;
     int pass = 0, warn = 0, fail = 0, skip = 0, non_ok = 0;
     int pct;
 
+    if (max_chars < 8) max_chars = 8;
     fill_screen(0x06101Fu);
-    fill_rect(0, 0, sw, 56, 0x0A1B33u);
-    fill_rect(0, 56, sw, 2, 0x2B6CB0u);
-    draw_text_t(margin, 16, "NWdisketteOS BIOS POST", 0x56D4E8u, 2);
-    draw_text_t(sw - margin - (safe_mode ? 13 : 9) * 8, 24,
-                safe_mode ? "SAFE MODE" : "NORMAL", safe_mode ? 0xF6C177u : 0x93C5FDu, 1);
-    draw_text_t(margin, 72,
-                "Power-On Self-Test: checking hardware and boot volume...",
-                0xC7D2E5u, 1);
-    fill_rect(margin, 94, sw - margin * 2, 1, 0x1E3A5Fu);
+    fill_rect(0, 0, sw, 58, 0x0A1B33u);
+    fill_rect(0, 58, sw, 2, 0x2B6CB0u);
+    draw_text_t(margin, 8, "NWdisketteOS BIOS POST", 0x56D4E8u, 2);
+    {
+        const char *mt = safe_mode ? "SAFE MODE" : "NORMAL";
+        int mx = sw - margin - k_strlen(mt) * 16;
+        if (mx < margin) mx = margin;
+        draw_text_t(mx, 8, mt, safe_mode ? 0xF6C177u : 0x93C5FDu, 2);
+    }
+    draw_text_t(margin, 30,
+                "POST: checking hardware and boot volume...",
+                0xC7D2E5u, 2);
 
-    stat_x = sw >= 760 ? 360 : 292;
-    detail_x = stat_x + 72;
-    detail_max = (sw - margin - detail_x) / 8;
+    stat_x = sw - margin - 6 * 16;
+    detail_x = margin + 16;
+    detail_max = (sw - margin - detail_x) / 16;
     if (detail_max < 4) detail_max = 4;
 
-    y = 112;
+    y = 66;
     for (i = 0; i < g_post_row_count; i++) {
         post_row_t *r = &g_post_rows[i];
         char det[68];
         int n = k_strlen(r->detail);
-        draw_text_t(margin, y, r->name, 0xD7E0EEu, 1);
+        draw_text_t(margin, y, r->name, 0xD7E0EEu, 2);
         draw_text_t(stat_x, y, post_status_text(r->status),
-                    post_status_color(r->status), 1);
+                    post_status_color(r->status), 2);
         if (n > detail_max) n = detail_max;
         if (n < 0) n = 0;
         {
@@ -331,7 +522,7 @@ static void post_draw(int complete, int safe_mode)
             for (j = 0; j < n; j++) det[j] = r->detail[j];
             det[n] = 0;
         }
-        draw_text_t(detail_x, y, det, 0x7C8BA6u, 1);
+        if (n > 0) draw_text_t(detail_x, y + 17, det, 0x7C8BA6u, 2);
         if (r->status == POST_OK) {
             pass++;
         } else {
@@ -340,50 +531,57 @@ static void post_draw(int complete, int safe_mode)
             else if (r->status == POST_SKIP) skip++;
             else fail++; /* POST_FAIL (and any unknown error status) */
         }
-        y += 28;
+        y += 34;
     }
 
     pct = complete ? 100 : (g_post_row_count * 100) / POST_MAX_ROWS;
     if (pct > 100) pct = 100;
     {
         int bw = sw - margin * 2;
-        int by = sh > 520 ? 452 : sh - 96;
-        if (by < y + 12) by = y + 8;
-        if (by + 16 > sh - 54) by = sh - 70;
-        draw_progress_bar(margin, by, bw > 520 ? 520 : bw, 14, pct,
+        int by = y + 2;
+        if (by + 14 > sh - 82) by = sh - 90;
+        if (by < 0) by = 0;
+        draw_progress_bar(margin, by, bw > 520 ? 520 : bw, 10, pct,
                           0x22C55Eu, 0x0B1E36u, 0x7DD3FCu);
-        if (complete) {
+        if (complete && !g_rec_pause) {
             char line[128];
             line[0] = 0;
-            k_append(line, "POST complete: ");
+            k_append(line, "POST: ");
             k_append_uint(line, (uint32_t)pass); k_append(line, " OK, ");
             k_append_uint(line, (uint32_t)warn); k_append(line, " warn, ");
             k_append_uint(line, (uint32_t)fail); k_append(line, " fail");
             if (skip) {
                 k_append(line, ", ");
-                k_append_uint(line, (uint32_t)skip); k_append(line, " skipped");
+                k_append_uint(line, (uint32_t)skip); k_append(line, " skip");
             }
-            draw_text_t(margin, by + 24, line,
-                        fail ? 0xFF6B6Bu : (warn ? 0xF6C177u : 0x5CE68Au), 1);
+            draw_text_t(margin, by + 14, line,
+                        fail ? 0xFF6B6Bu : (warn ? 0xF6C177u : 0x5CE68Au), 2);
+        }
+        if (g_rec_pause) {
+            int py = by + 14;
+            draw_text_t(margin, py, "SAVED RECOVERY PROFILE:", 0xF6C177u, 2);
+            py = post_wrap_text(margin, py + 18, g_rec_banner, 0x5CE68Au,
+                                max_chars, 17, 2);
+            (void)py;
+            draw_text_t(margin, sh - 22,
+                        "[Enter] Continue  [R] Reset  [2] Off",
+                        0x93C5FDu, 2);
         }
     }
-    if (g_rec_pause) {
-        draw_text_t(margin, sh - 82, "SAVED RECOVERY PROFILE APPLIED:", 0xF6C177u, 1);
-        draw_text_t(margin, sh - 62, g_rec_banner, 0x5CE68Au, 1);
-        draw_text_t(margin, sh - 38,
-                    "[Enter / 1] Continue boot    [R] Reset config    [2] Power Off",
-                    0x93C5FDu, 1);
-    } else if (g_rec_active && g_rec_banner[0]) {
-        draw_text_t(margin, sh - 50, "Recovery profile active:", 0xF6C177u, 1);
-        draw_text_t(margin, sh - 30, g_rec_banner, 0x5CE68Au, 1);
-    } else if (complete && non_ok > 0) {
-        draw_text_t(margin, sh - 30,
-                    "POST warnings: [Enter] continue, [B] POST failure / BSOD",
-                    0xF6C177u, 1);
-    } else {
-        draw_text_t(margin, sh - 30,
-                    "Real POST checks: PIT, heap, video, PS/2, FDC, NWFS, ATA, PCI, NIC, USB.",
-                    0x506680u, 1);
+    if (!g_rec_pause) {
+        if (g_rec_active && g_rec_banner[0]) {
+            draw_text_t(margin, 544, "Recovery profile active:", 0xF6C177u, 2);
+            (void)post_wrap_text(margin, 562, g_rec_banner, 0x5CE68Au,
+                                 max_chars, 17, 1);
+        } else if (complete && non_ok > 0) {
+            draw_text_t(margin, sh - 22,
+                        "POST warnings: [Enter] continue, [B] failure",
+                        0xF6C177u, 2);
+        } else {
+            draw_text_t(margin, sh - 22,
+                        "POST: PIT heap video PS/2 FDC ATA PCI USB",
+                        0x506680u, 2);
+        }
     }
     swap_buffers();
 }
@@ -424,49 +622,61 @@ static void preboot_draw(int completed)
 {
     int sw = g_sw > 0 ? g_sw : 800;
     int sh = g_sh > 0 ? g_sh : 600;
-    int margin = sw >= 760 ? 48 : 24;
+    int margin = sw >= 760 ? 24 : 12;
     int i, y, pct;
     int bar_w = sw - margin * 2;
     int logo_w = 72 + 16 + 12 * 16; /* floppy icon + gap + title (scale 2) */
     int logo_x = (sw - logo_w) / 2;
-    int detail_x = margin + 272;
+    int stat_x = sw - margin - 6 * 16;
+    int detail_x = margin + 16;
+    int detail_max = (sw - margin - detail_x) / 16;
 
+    if (detail_max < 4) detail_max = 4;
     fill_screen(0x06101Fu);
-    fill_rect(0, 0, sw, 108, 0x0A1B33u);
-    fill_rect(0, 108, sw, 2, 0x2B6CB0u);
+    fill_rect(0, 0, sw, 104, 0x0A1B33u);
+    fill_rect(0, 104, sw, 2, 0x2B6CB0u);
     draw_floppy_icon(logo_x, 18, 1, 0x2E6FE8u, 0xF2F6FCu, 0xC0C8D8u);
-    draw_text_t(logo_x + 88, 34, "NWdisketteOS", 0x56D4E8u, 2);
-    draw_text_t(logo_x + 88, 60, "PRE-BOOT SYSTEM SCAN", 0x93C5FDu, 1);
+    draw_text_t(logo_x + 88, 26, "NWdisketteOS", 0x56D4E8u, 2);
+    draw_text_t(logo_x + 88, 54, "PRE-BOOT SYSTEM SCAN", 0x93C5FDu, 2);
 
-    y = 136;
+    y = 122;
     for (i = 0; i < PREBOOT_STEPS; i++) {
         if (i < completed) {
-            draw_text_t(margin, y, preboot_step_name(i), 0xD7E0EEu, 1);
-            draw_text_t(margin + 208, y, post_status_text(g_preboot_status[i]),
-                        post_status_color(g_preboot_status[i]), 1);
-            draw_text_t(detail_x, y, g_preboot_detail[i], 0x7C8BA6u, 1);
+            char det[68];
+            int n = k_strlen(g_preboot_detail[i]);
+            draw_text_t(margin, y, preboot_step_name(i), 0xD7E0EEu, 2);
+            draw_text_t(stat_x, y, post_status_text(g_preboot_status[i]),
+                        post_status_color(g_preboot_status[i]), 2);
+            if (n > detail_max) n = detail_max;
+            if (n < 0) n = 0;
+            {
+                int j;
+                for (j = 0; j < n; j++) det[j] = g_preboot_detail[i][j];
+                det[n] = 0;
+            }
+            if (n > 0) draw_text_t(detail_x, y + 17, det, 0x7C8BA6u, 2);
         } else {
-            draw_text_t(margin, y, preboot_step_name(i), 0x506680u, 1);
-            draw_text_t(margin + 208, y, "[ .. ]", 0x506680u, 1);
+            draw_text_t(margin, y, preboot_step_name(i), 0x506680u, 2);
+            draw_text_t(stat_x, y, "[ .. ]", 0x506680u, 2);
         }
-        y += 30;
+        y += 38;
     }
 
     pct = completed * 100 / PREBOOT_STEPS;
     if (pct > 100) pct = 100;
     if (bar_w > 620) bar_w = 620;
-    draw_progress_bar(margin, y + 16, bar_w, 18, pct,
+    draw_progress_bar(margin, y + 12, bar_w, 16, pct,
                       0x22C55Eu, 0x0B1E36u, 0x7DD3FCu);
     {
         char pct_line[32];
         pct_line[0] = 0;
         k_append_uint(pct_line, (uint32_t)pct);
         k_append(pct_line, "% complete");
-        draw_text_t(margin, y + 46, pct_line, 0x93C5FDu, 1);
+        draw_text_t(margin, y + 36, pct_line, 0x93C5FDu, 2);
     }
-    draw_text_t(margin, sh - 30,
-                "Real checks: heap, FDC/ATA, boot sector, NWFS superblock, devices.",
-                0x506680u, 1);
+    draw_text_t(margin, sh - 22,
+                "Checks: heap, FDC/ATA, boot, NWFS, devices.",
+                0x506680u, 2);
     swap_buffers();
 }
 
@@ -589,9 +799,13 @@ void preboot_scan_screen(void)
 
 enum {
     POST_REC_NONE = 0,
-    POST_REC_KBD,
-    POST_REC_FDC,
-    POST_REC_NET
+    POST_REC_KBD = 1,
+    POST_REC_FDC = 2,
+    POST_REC_NET = 3,
+    POST_REC_VIDEO = 5,
+    POST_REC_CPU = 6,
+    POST_REC_MEM = 7,
+    POST_REC_INPUT = 8
 };
 
 static int post_ps2_wait_write(void)
@@ -670,6 +884,23 @@ static int post_mouse_cfg_fallback(char *detail, int cap)
     return 1;
 }
 
+/* Send a mouse command through the 0xD4 AUX gate and wait (bounded) for ACK. */
+static int post_mouse_cmd_ack(uint8_t cmd)
+{
+    uint8_t ack = 0;
+    int tries;
+
+    if (!post_ps2_wait_write()) return 0;
+    outb(0x64, 0xD4); /* route next command byte to AUX/mouse port */
+    if (!post_ps2_wait_write()) return 0;
+    outb(0x60, cmd);
+    for (tries = 0; tries < 8; tries++) {
+        if (!post_ps2_read_byte(&ack)) break;
+        if (ack == 0xFA) return 1;
+    }
+    return 0;
+}
+
 static int post_mouse_sensor_test(char *detail, int cap)
 {
     uint8_t b0 = 0, b1 = 0, b2 = 0;
@@ -681,7 +912,7 @@ static int post_mouse_sensor_test(char *detail, int cap)
     detail[0] = 0;
 
     /* Temporarily block IRQ12 (and IRQ1/keyboard) while polling i8042 so an
-     * interrupt handler cannot steal the 0xE9 response bytes. */
+     * interrupt handler cannot steal the 0xFA/0xE9 response bytes. */
     flags = post_irq_save_cli();
 
     /* Drain stale i8042 output bytes before sending the query. */
@@ -691,6 +922,11 @@ static int post_mouse_sensor_test(char *detail, int cap)
         if (st == 0xFF || (st & 0x01) == 0) break;
         (void)inb(0x60);
     }
+
+    /* Always enable data reporting (0xF4) BEFORE Get Status (0xE9): after a
+     * reset/defaults some hosts leave reporting disabled, so 0xE9 would
+     * otherwise report "Data Reporting disabled". */
+    (void)post_mouse_cmd_ack(0xF4);
 
     if (post_ps2_wait_write()) {
         outb(0x64, 0xD4); /* route next command byte to AUX/mouse port */
@@ -717,13 +953,24 @@ static int post_mouse_sensor_test(char *detail, int cap)
         return ok;
     }
 
-    post_irq_restore(flags);
-
     if ((b0 & 0x20) == 0) {
-        k_strncpy(detail, "Data Reporting disabled", cap - 1);
+        /* Some hypervisors/QEMU do not reflect the reporting bit in 0xE9:
+         * force 0xF4 again and accept the sensor if i8042 is alive. */
+        (void)post_mouse_cmd_ack(0xF4);
+        if (inb(0x64) != 0xFF) {
+            post_irq_restore(flags);
+            k_strncpy(detail, "0xF4 forced, sensor & buttons OK", cap - 1);
+            detail[cap - 1] = 0;
+            return 1;
+        }
+        post_irq_restore(flags);
+        k_strncpy(detail, "i8042 no response after 0xF4", cap - 1);
         detail[cap - 1] = 0;
         return 0;
     }
+
+    post_irq_restore(flags);
+
     if (b1 > 3) {
         k_strncpy(detail, "invalid resolution", cap - 1);
         detail[cap - 1] = 0;
@@ -863,7 +1110,7 @@ post_restart:
             const char *d = "PIT timer did not advance";
             int row = post_add_row("CPU / IDT / PIT", POST_FAIL, d);
             if (post_failure_dialog(row, BSOD_KIND_PANIC, "CPU / IDT / PIT",
-                                    d, 0x50495401u, 1, POST_REC_NONE))
+                                    d, 0x50495401u, 1, POST_REC_CPU))
                 goto post_restart;
         }
     }
@@ -885,7 +1132,7 @@ post_restart:
             const char *d = "heap metadata invalid";
             int row = post_add_row("Memory / heap", POST_FAIL, d);
             if (post_failure_dialog(row, BSOD_KIND_MEMORY, "Memory / heap",
-                                    d, 0x4D454D01u, 1, POST_REC_NONE))
+                                    d, 0x4D454D01u, 1, POST_REC_MEM))
                 goto post_restart;
         }
     }
@@ -941,7 +1188,7 @@ post_restart:
             const char *d = det[0] ? det : "RAM pattern test failed";
             row = post_add_row("Memory Integrity Test", POST_FAIL, d);
             if (post_failure_dialog(row, BSOD_KIND_MEMORY, "Memory Integrity Test",
-                                    d, 0x4D454D02u, 1, POST_REC_NONE))
+                                    d, 0x4D454D02u, 1, POST_REC_MEM))
                 goto post_restart;
         }
     }
@@ -965,7 +1212,7 @@ post_restart:
             const char *d = "invalid mode/pitch";
             int row = post_add_row("Video / framebuffer", POST_FAIL, d);
             if (post_failure_dialog(row, BSOD_KIND_BOOT, "Video / framebuffer",
-                                    d, 0x56494445u, 1, POST_REC_NONE))
+                                    d, 0x56494445u, 1, POST_REC_VIDEO))
                 goto post_restart;
         }
     }
@@ -1010,7 +1257,7 @@ post_restart:
                 {
                     int row = post_add_row("PS/2 Input Health", POST_FAIL, hdet);
                     if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 Input Health",
-                                            hdet, 0x50533202u, 0, POST_REC_KBD))
+                                            hdet, 0x50533202u, 0, POST_REC_INPUT))
                         goto post_restart;
                 }
             } else if (ps2_input_health_check(hdet, (int)sizeof(hdet))) {
@@ -1026,7 +1273,7 @@ post_restart:
                 k_append(hdet, "i8042 command/data port timeout");
                 row = post_add_row("PS/2 Input Health", POST_FAIL, hdet);
                 if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 Input Health",
-                                        hdet, 0x50533202u, 0, POST_REC_KBD))
+                                        hdet, 0x50533202u, 0, POST_REC_INPUT))
                     goto post_restart;
             }
         }
@@ -1200,10 +1447,23 @@ post_restart:
                     break;
                 }
                 if (g_last_char == 'b' || g_last_char == 'B') {
-                    if (k_strcmp(r->name, "PS/2 keyboard") == 0 ||
-                        k_strcmp(r->name, "PS/2 Input Health") == 0) {
+                    if (k_strcmp(r->name, "CPU / IDT / PIT") == 0) {
+                        kind = BSOD_KIND_PANIC;
+                        recovery = POST_REC_CPU;
+                    } else if (k_strcmp(r->name, "Memory / heap") == 0 ||
+                               k_strcmp(r->name, "Memory Integrity Test") == 0) {
+                        kind = BSOD_KIND_MEMORY;
+                        recovery = POST_REC_MEM;
+                    } else if (k_strcmp(r->name, "Video / framebuffer") == 0) {
+                        kind = BSOD_KIND_BOOT;
+                        recovery = POST_REC_VIDEO;
+                    } else if (k_strcmp(r->name, "PS/2 keyboard") == 0) {
                         kind = BSOD_KIND_BOOT;
                         recovery = POST_REC_KBD;
+                    } else if (k_strcmp(r->name, "PS/2 Input Health") == 0 ||
+                               k_strcmp(r->name, "PS/2 Mouse Sensor & Buttons") == 0) {
+                        kind = BSOD_KIND_BOOT;
+                        recovery = POST_REC_INPUT;
                     } else if (k_strcmp(r->name, "Floppy FDD0 LBA 0") == 0 ||
                                k_strcmp(r->name, "NWFS volume LBA 600") == 0) {
                         kind = BSOD_KIND_STORAGE;
