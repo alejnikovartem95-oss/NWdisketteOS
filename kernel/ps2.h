@@ -28,6 +28,13 @@ void ps2_drain_aux(void);
  * back. Returns 1 on success, 0 if the controller/keyboard did not answer. */
 int ps2_post_test(void);
 
+/* POST diagnostic: verify i8042 response, IRQ1/IRQ12 configuration + PIC masks,
+ * keyboard echo and AUX/mouse ACK. Fills detail[] and returns 1 on success. */
+int ps2_input_health_check(char *detail, int detail_cap);
+
+/* Ensure IRQ1 (keyboard) and IRQ12 (aux/mouse) are unmasked in the PIC. */
+void ps2_unmask_input_irqs(void);
+
 /* Request a system reset through the i8042 controller. Never returns. */
 __attribute__((noreturn))
 void ps2_system_reset(void);

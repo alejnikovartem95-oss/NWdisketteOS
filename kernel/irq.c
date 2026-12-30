@@ -167,23 +167,22 @@ uint32_t irq_dispatch(uint32_t irq, uint32_t current_esp) {
         g_ticks++;
         outb(0x20, 0x20);
         return task_schedule(current_esp);
-    } else if (irq == 1) {
-        /* Read strictly one byte per IRQ1; avoids loops on stuck controller data. */
-        uint8_t st = inb(0x64);
-        if ((st & 0x01) && !(st & 0x20)) {
-            kbd_ring_push(inb(0x60));
+    } else if (irq == 1 || irq == 12) {
+        /* Bounded drain shared by IRQ1/IRQ12. Always consume OBF and demux by
+         * AUX bit 0x20: mouse bytes never enter the keyboard scancode path.
+         * The 16-byte guard prevents a stuck/flooding i8042 from hanging IRQ. */
+        int guard = 16;
+        while (guard-- > 0) {
+            uint8_t st = inb(0x64);
+            uint8_t data;
+            if (st == 0xFF || !(st & 0x01)) break;
+            data = inb(0x60);
+            if (st & 0x20) mouse_ring_push(data);
+            else kbd_ring_push(data);
         }
+        if (irq == 12) outb(0xA0, 0x20);
         outb(0x20, 0x20);
     } else if (irq == 2) {
-        outb(0x20, 0x20);
-    } else if (irq == 12) {
-        /* Read strictly ONE byte per IRQ12 to avoid getting stuck in the handler
-         * when the PS/2 mouse sends a continuous stream (e.g. 200 Hz / QEMU). */
-        uint8_t st = inb(0x64);
-        if ((st & 0x01) && (st & 0x20)) {
-            mouse_ring_push(inb(0x60));
-        }
-        outb(0xA0, 0x20);
         outb(0x20, 0x20);
     } else {
         if (irq >= 8) outb(0xA0, 0x20);

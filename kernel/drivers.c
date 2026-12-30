@@ -1586,13 +1586,15 @@ extern void mouse_ring_push(uint8_t b);
 
 /* IRQ12 (PS/2 mouse) unmasking is handled by kernel/ps2.c::ps2_mouse_init_gui().
  * The mouse_hw_init function has been moved to the isolated PS/2 module. */
+extern void ps2_unmask_input_irqs(void);
 
 /* Safe non-blocking polling for PS/2 bytes (GUI loop fallback).
- * Handles both mouse (status bit5=1) and keyboard bytes, max 16 bytes/call.
+ * Handles both mouse (status bit5=1) and keyboard bytes, max 32 bytes/call
+ * with a bounded drain to prevent i8042 output-buffer overflow.
  * Bytes go through the same rings as IRQ1/IRQ12 handlers so input_poll()
  * parses them with the existing keyboard/mouse parser. */
 void mouse_poll(void) {
-    int n = 16;
+    int n = 32;
 
     while (n-- > 0) {
         uint32_t flags;
@@ -1601,13 +1603,13 @@ void mouse_poll(void) {
         /* Snapshot status+data atomically wrt IRQ1/IRQ12 to avoid double reads. */
         __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
         st = d_inb(0x64);
-        if ((st & 0x01) == 0) {
+        if (st == 0xFF || (st & 0x01) == 0) {
             if (flags & 0x200u) __asm__ __volatile__("sti" ::: "memory");
             break;
         }
         data = d_inb(0x60);
         /* Only feed a real PS/2 keyboard byte (OBF=1, AUX=0) to the keyboard
-         * handler; stray mouse/status bytes must never become phantom keys. */
+         * handler; mouse bytes (AUX=1) go only to the mouse ring. */
         if ((st & 0x21) == 0x01) kbd_ring_push(data);
         else if ((st & 0x21) == 0x21) mouse_ring_push(data);
         if (flags & 0x200u) __asm__ __volatile__("sti" ::: "memory");
@@ -1642,6 +1644,9 @@ void drivers_init(void) {
     if (e1000) e1000_init(e1000);
     if (!g_nic_ok && rtl) rtl8139_init(rtl);
     fdc_init();
+
+    /* USB/PCI probing must not leave PS/2 keyboard or mouse IRQs masked. */
+    ps2_unmask_input_irqs();
 }
 
 static int g_fdc_motor = 0;

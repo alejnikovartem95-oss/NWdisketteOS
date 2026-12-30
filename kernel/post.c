@@ -26,6 +26,11 @@
 #include "mem.h"
 #include "ps2.h"
 
+/* Implemented in kernel/kernel.c: interactive graphical recovery screen. */
+extern int post_driver_recovery_screen(const char *component, const char *detail,
+                                       int recovery_kind, int critical,
+                                       char *chosen, int chosen_cap);
+
 enum {
     POST_OK = 0,
     POST_WARN,
@@ -33,7 +38,7 @@ enum {
     POST_SKIP
 };
 
-#define POST_MAX_ROWS 10
+#define POST_MAX_ROWS 12
 
 typedef struct {
     const char *name;
@@ -367,23 +372,6 @@ static const char POST_AUTO_STUB_MSG[] =
     "\207\240\243\253\343\350\252\240: \240\242\342\256\242\256\341\341\342\240\255\256\242\253\245\255\250\245"
     " \241\343\244\245\342 \340\240\341\350\250\340\245\255\256 \257\256\247\246\245";
 
-static void post_attempt_recovery(int recovery)
-{
-    switch (recovery) {
-        case POST_REC_KBD:
-            ps2_kbd_init();
-            break;
-        case POST_REC_FDC:
-            fdc_init();
-            break;
-        case POST_REC_NET:
-            drivers_init();
-            break;
-        default:
-            break;
-    }
-}
-
 /* Returns 1 when POST should restart its checks after a recovery attempt,
  * or 0 when the user chose to continue without a non-critical component. */
 static int post_failure_dialog(int row_idx, int kind, const char *component,
@@ -421,12 +409,38 @@ static int post_failure_dialog(int row_idx, int kind, const char *component,
             }
             return 0;
         } else if (choice == BSOD_POST_AUTO) {
-            if (recovery == POST_REC_NONE) {
-                notice = POST_AUTO_STUB_MSG;
+            char chosen[48];
+            int cont;
+            chosen[0] = 0;
+            kbd_flush();
+            g_last_key = KEY_NONE;
+            g_last_char = 0;
+            cont = post_driver_recovery_screen(component, detail, recovery,
+                                               critical, chosen, sizeof(chosen));
+            if (!cont) {
+                system_poweroff();
                 continue;
             }
-            post_attempt_recovery(recovery);
-            return 1;
+            if (row_idx >= 0 && row_idx < g_post_row_count) {
+                post_row_t *r = &g_post_rows[row_idx];
+                if (chosen[0]) {
+                    r->status = POST_OK;
+                    k_strncpy(r->detail, "recovered: ", (int)sizeof(r->detail) - 1);
+                    r->detail[sizeof(r->detail) - 1] = 0;
+                    {
+                        int n = k_strlen(r->detail);
+                        k_strncpy(r->detail + n, chosen,
+                                  (int)sizeof(r->detail) - 1 - n);
+                        r->detail[sizeof(r->detail) - 1] = 0;
+                    }
+                } else {
+                    r->status = POST_SKIP;
+                    k_strncpy(r->detail, "ignored after recovery",
+                              (int)sizeof(r->detail) - 1);
+                    r->detail[sizeof(r->detail) - 1] = 0;
+                }
+            }
+            return 0;
         }
     }
 }
@@ -489,6 +503,62 @@ post_restart:
     }
     post_draw(0, safe_mode);
 
+    /* 2b. Mandatory Memory Integrity Test (capacity + pattern write/read). */
+    {
+        uint32_t total = 0, used = 0, freeb = 0;
+        char det[64];
+        int ok = 1;
+        int tested_pages = 0;
+        void *pages[64];
+        int npages = 0, i;
+
+        det[0] = 0;
+        kmem_stats(&total, &used, &freeb);
+        if (total < 32u * 1024u * 1024u) {
+            ok = 0;
+            det[0] = 0;
+            k_append(det, "RAM too small: ");
+            k_append_uint(det, total / (1024u * 1024u));
+            k_append(det, " MB (need 32 MB)");
+        } else {
+            for (i = 0; i < 64; i++) {
+                void *p = kmalloc(4096);
+                if (!p) break;
+                pages[npages++] = p;
+            }
+            if (npages == 0) {
+                ok = 0;
+            } else {
+                for (i = 0; i < npages && ok; i++) {
+                    volatile uint32_t *w = (volatile uint32_t *)pages[i];
+                    int j;
+                    for (j = 0; j < 1024; j++) w[j] = 0xAA55AA55u;
+                    for (j = 0; j < 1024; j++) if (w[j] != 0xAA55AA55u) { ok = 0; break; }
+                    for (j = 0; j < 1024 && ok; j++) w[j] = 0x55AA55AAu;
+                    for (j = 0; j < 1024; j++) if (w[j] != 0x55AA55AAu) { ok = 0; break; }
+                    tested_pages++;
+                }
+            }
+            for (i = 0; i < npages; i++) kfree(pages[i]);
+            det[0] = 0;
+            k_append(det, "32MB+ ok, ");
+            k_append_uint(det, (uint32_t)tested_pages);
+            k_append(det, " pages pattern ok");
+        }
+
+        if (ok) {
+            post_add_row("Memory Integrity Test", POST_OK, det);
+        } else {
+            int row;
+            const char *d = det[0] ? det : "RAM pattern test failed";
+            row = post_add_row("Memory Integrity Test", POST_FAIL, d);
+            if (post_failure_dialog(row, BSOD_KIND_MEMORY, "Memory Integrity Test",
+                                    d, 0x4D454D02u, 1, POST_REC_NONE))
+                goto post_restart;
+        }
+    }
+    post_draw(0, safe_mode);
+
     /* 3. Video framebuffer */
     {
         int bpp = g_fb_bpp_bytes == 4 ? 32 : 24;
@@ -522,6 +592,31 @@ post_restart:
         if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 keyboard",
                                 d, 0x50533201u, 1, POST_REC_KBD))
             goto post_restart;
+    }
+    post_draw(0, safe_mode);
+
+    /* 4b. PS/2 Input Health: i8042 response + IRQ1/IRQ12 + AUX mouse ACK. */
+    {
+        char hdet[64];
+        int ctrl_ok = 0;
+        uint32_t guard = 4096;
+        while (guard--) {
+            uint8_t st = inb(0x64);
+            if (st == 0xFF) break;
+            if ((st & 0x01) == 0) { ctrl_ok = 1; break; }
+            (void)inb(0x60);
+        }
+        if (!ctrl_ok) {
+            hdet[0] = 0;
+            k_append(hdet, "i8042 command/data port timeout");
+        } else if (ps2_input_health_check(hdet, (int)sizeof(hdet))) {
+            post_add_row("PS/2 Input Health", POST_OK, hdet);
+        } else {
+            int row = post_add_row("PS/2 Input Health", POST_FAIL, hdet);
+            if (post_failure_dialog(row, BSOD_KIND_BOOT, "PS/2 Input Health",
+                                    hdet, 0x50533202u, 0, POST_REC_KBD))
+                goto post_restart;
+        }
     }
     post_draw(0, safe_mode);
 
@@ -648,14 +743,16 @@ post_restart:
                 int recovery = POST_REC_NONE;
                 post_row_t *r = &g_post_rows[i];
 
-                input_poll();
+                /* Poll i8042 first (AUX demuxed), then parse into key state. */
                 ps2_kbd_poll();
+                input_poll();
 
                 if (g_last_key == KEY_ENTER) {
                     break;
                 }
                 if (g_last_char == 'b' || g_last_char == 'B') {
-                    if (k_strcmp(r->name, "PS/2 keyboard") == 0) {
+                    if (k_strcmp(r->name, "PS/2 keyboard") == 0 ||
+                        k_strcmp(r->name, "PS/2 Input Health") == 0) {
                         kind = BSOD_KIND_BOOT;
                         recovery = POST_REC_KBD;
                     } else if (k_strcmp(r->name, "Floppy FDD0 LBA 0") == 0 ||
@@ -688,6 +785,9 @@ post_restart:
     kbd_flush();
     g_last_key = KEY_NONE;
     g_last_char = 0;
+
+    /* POST must leave both PS/2 keyboard and mouse IRQs unmasked. */
+    ps2_unmask_input_irqs();
 }
 
 void boot_post_screen(void)

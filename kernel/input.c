@@ -327,10 +327,17 @@ void mouse_init(void) {
 }
 
 static void mouse_handle_byte(uint8_t b) {
-    if (!g_mouse_present) return;
-    if (g_mouse_cycle == 0 && (b & 0x08) == 0) return; /* wait for sync byte */
+    int pkt_len = g_mouse_wheel_mode ? 4 : 3;
+    if (!g_mouse_present) { g_mouse_cycle = 0; return; }
+    /* First byte of a PS/2 (3-byte) or IntelliMouse (4-byte) packet always
+     * has bit 3 set and bits 6..7 clear. On any mismatch drop the partial
+     * packet and reset the byte counter to resynchronize on the next packet. */
+    if (g_mouse_cycle <= 0 || g_mouse_cycle >= pkt_len) {
+        g_mouse_cycle = 0;
+        if ((b & 0xC8) != 0x08) return;
+    }
     g_mouse_packet[g_mouse_cycle++] = b;
-    if (g_mouse_cycle < (g_mouse_wheel_mode ? 4 : 3)) return;
+    if (g_mouse_cycle < pkt_len) return;
     g_mouse_cycle = 0;
     g_mouse_buttons = g_mouse_packet[0] & 0x07;
     if (g_mouse_wheel_mode) {
