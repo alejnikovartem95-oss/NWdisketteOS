@@ -9,6 +9,8 @@
 #include "drivers.h"
 #include "font.h"
 
+void handle_browser_wheel(Window *w, int delta);
+
 static uint32_t g_last_click_ms = 0;
 static int g_last_click_x = -100, g_last_click_y = -100;
 
@@ -111,6 +113,7 @@ void desktop_loop(void) {
     g_mode_changed = 0; g_exit_to_menu = 0;
     g_last_click_ms = 0; g_last_click_x = g_last_click_y = -100;
     g_mouse_buttons = 0;
+    g_mouse_wheel = 0;
     note_len = 0; note_buf[0] = 0;
     calc_reset();
     term_clear();
@@ -188,6 +191,20 @@ void desktop_loop(void) {
         mx = g_mouse_x / g_scale;
         my = g_mouse_y / g_scale;
         mb = g_mouse_buttons;
+        if (g_mouse_wheel != 0) {
+            int wd = g_mouse_wheel;
+            int wt = window_top_at(mx, my);
+            g_mouse_wheel = 0;
+            if (wt >= 0 && g_windows[wt].used && g_windows[wt].type == APP_BROWSER) {
+                win_focus(wt);
+                if (g_focus >= 0 && g_focus < g_win_count &&
+                    g_windows[g_focus].type == APP_BROWSER) {
+                    handle_browser_wheel(&g_windows[g_focus], wd);
+                    wm_invalidate_window(&g_windows[g_focus]);
+                    scene_dirty = 1;
+                }
+            }
+        }
         left_press = (mb & 1) && !(g_prev_mouse_buttons & 1);
         right_press = (mb & 2) && !(g_prev_mouse_buttons & 2);
         if (mx != omx || my != omy || mb != g_prev_mouse_buttons || g_last_key != KEY_NONE || g_last_char != 0) {

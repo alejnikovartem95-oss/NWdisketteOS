@@ -75,7 +75,7 @@ static void post_draw(int complete, int safe_mode)
     int margin = sw >= 760 ? 48 : 24;
     int y, i;
     int stat_x, detail_x, detail_max;
-    int pass = 0, warn = 0, fail = 0, skip = 0;
+    int pass = 0, warn = 0, fail = 0, skip = 0, non_ok = 0;
     int pct;
 
     fill_screen(0x06101Fu);
@@ -110,10 +110,14 @@ static void post_draw(int complete, int safe_mode)
             det[n] = 0;
         }
         draw_text_t(detail_x, y, det, 0x7C8BA6u, 1);
-        if (r->status == POST_OK) pass++;
-        else if (r->status == POST_WARN) warn++;
-        else if (r->status == POST_FAIL) fail++;
-        else skip++;
+        if (r->status == POST_OK) {
+            pass++;
+        } else {
+            non_ok++;
+            if (r->status == POST_WARN) warn++;
+            else if (r->status == POST_FAIL) fail++;
+            else skip++;
+        }
         y += 28;
     }
 
@@ -141,9 +145,15 @@ static void post_draw(int complete, int safe_mode)
                         fail ? 0xFF6B6Bu : (warn ? 0xF6C177u : 0x5CE68Au), 1);
         }
     }
-    draw_text_t(margin, sh - 30,
-                "Real POST checks: PIT, heap, video, PS/2, FDC, NWFS, ATA, PCI, NIC, USB.",
-                0x506680u, 1);
+    if (complete && non_ok > 0) {
+        draw_text_t(margin, sh - 30,
+                    "POST warnings: [Enter] continue, [B] POST failure / BSOD",
+                    0xF6C177u, 1);
+    } else {
+        draw_text_t(margin, sh - 30,
+                    "Real POST checks: PIT, heap, video, PS/2, FDC, NWFS, ATA, PCI, NIC, USB.",
+                    0x506680u, 1);
+    }
     swap_buffers();
 }
 
@@ -385,7 +395,9 @@ static int post_failure_dialog(int row_idx, int kind, const char *component,
     int choice;
 
     info.kind = kind;
-    info.title = "POST COMPONENT FAILURE";
+    info.title = (row_idx >= 0 && row_idx < g_post_row_count &&
+                  g_post_rows[row_idx].status != POST_FAIL)
+                     ? "POST WARNING" : "POST COMPONENT FAILURE";
     info.component = component;
     info.detail = detail;
     info.code = code;
@@ -623,6 +635,55 @@ post_restart:
         post_add_row("USB UHCI", POST_WARN, "no UHCI controller");
     }
     post_draw(1, safe_mode);
+
+    kbd_flush();
+    g_last_key = KEY_NONE;
+    g_last_char = 0;
+
+    /* Any non-OK result (WARN, SKIP or remaining FAIL) must be acknowledged. */
+    for (i = 0; i < g_post_row_count; i++) {
+        if (g_post_rows[i].status != POST_OK) {
+            for (;;) {
+                int kind = BSOD_KIND_UNKNOWN;
+                int recovery = POST_REC_NONE;
+                post_row_t *r = &g_post_rows[i];
+
+                input_poll();
+                ps2_kbd_poll();
+
+                if (g_last_key == KEY_ENTER) {
+                    break;
+                }
+                if (g_last_char == 'b' || g_last_char == 'B') {
+                    if (k_strcmp(r->name, "PS/2 keyboard") == 0) {
+                        kind = BSOD_KIND_BOOT;
+                        recovery = POST_REC_KBD;
+                    } else if (k_strcmp(r->name, "Floppy FDD0 LBA 0") == 0 ||
+                               k_strcmp(r->name, "NWFS volume LBA 600") == 0) {
+                        kind = BSOD_KIND_STORAGE;
+                        recovery = POST_REC_FDC;
+                    } else if (k_strcmp(r->name, "ATA HDD0") == 0) {
+                        kind = BSOD_KIND_STORAGE;
+                    } else if (k_strcmp(r->name, "Network NIC") == 0) {
+                        kind = BSOD_KIND_NETWORK;
+                        recovery = POST_REC_NET;
+                    } else if (k_strcmp(r->name, "PCI bus scan") == 0 ||
+                               k_strcmp(r->name, "USB UHCI") == 0) {
+                        kind = BSOD_KIND_BOOT;
+                    }
+                    if (post_failure_dialog(i, kind, r->name, r->detail,
+                                            0x5741524Eu, 0, recovery))
+                        goto post_restart;
+                    kbd_flush();
+                    g_last_key = KEY_NONE;
+                    g_last_char = 0;
+                    return;
+                }
+                cpu_idle();
+            }
+            break;
+        }
+    }
 
     kbd_flush();
     g_last_key = KEY_NONE;

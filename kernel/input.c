@@ -14,8 +14,10 @@ int g_mouse_y = 300;
 /* -------------------------------------------------------------------------- */
 
 uint8_t g_mouse_buttons = 0;
+int g_mouse_wheel = 0;
 static int g_mouse_present = 0;
-static uint8_t g_mouse_packet[3];
+static int g_mouse_wheel_mode = 0;
+static uint8_t g_mouse_packet[4];
 int g_mouse_cycle = 0;
 
 int g_last_key = KEY_NONE;
@@ -182,6 +184,14 @@ void nwos_usb_mouse_report(const uint8_t *r, int len) {
     dy = (int8_t)r[2];
     g_mouse_buttons = btn;
     g_mouse_present = 1;
+    if (len >= 4) {
+        int wh = (int)(int8_t)r[3];
+        if (wh != 0) {
+            g_mouse_wheel += wh;
+            if (g_mouse_wheel > 60) g_mouse_wheel = 60;
+            if (g_mouse_wheel < -60) g_mouse_wheel = -60;
+        }
+    }
     g_mouse_x += dx;
     g_mouse_y += dy;
     if (g_mouse_x < 0) g_mouse_x = 0;
@@ -279,6 +289,8 @@ void mouse_init(void) {
     g_mouse_x = g_fb_w / 2;
     g_mouse_y = g_fb_h / 2;
     g_mouse_buttons = 0;
+    g_mouse_wheel = 0;
+    g_mouse_wheel_mode = 0;
     g_mouse_cycle = 0;
 
     mouse_flush_output();
@@ -292,8 +304,18 @@ void mouse_init(void) {
         if (mouse_wait_write()) outb(0x60, status);
     }
 
-    /* Safe sequence: defaults -> sample rate 200Hz -> enable reporting (0xF4) */
+    /* Safe sequence: defaults -> IntelliMouse wheel probe -> 200Hz -> enable */
     (void)mouse_write_cmd_ack(0xF6); /* set defaults */
+    g_mouse_wheel_mode = 0;
+    if (mouse_write_cmd_ack(0xF3)) { /* magic sample-rate sequence: 200,100,80 */
+        if (mouse_write_cmd_ack(200) && mouse_write_cmd_ack(0xF3) &&
+            mouse_write_cmd_ack(100) && mouse_write_cmd_ack(0xF3) &&
+            mouse_write_cmd_ack(80)) {
+            uint8_t id = 0;
+            if (mouse_write_cmd(0xF2) && mouse_read_data(&id) && id == 3)
+                g_mouse_wheel_mode = 1;
+        }
+    }
     if (mouse_write_cmd_ack(0xF3)) { /* set sample rate */
         (void)mouse_write_cmd_ack(200); /* 200 Hz for smoother cursor */
     }
@@ -308,9 +330,16 @@ static void mouse_handle_byte(uint8_t b) {
     if (!g_mouse_present) return;
     if (g_mouse_cycle == 0 && (b & 0x08) == 0) return; /* wait for sync byte */
     g_mouse_packet[g_mouse_cycle++] = b;
-    if (g_mouse_cycle < 3) return;
+    if (g_mouse_cycle < (g_mouse_wheel_mode ? 4 : 3)) return;
     g_mouse_cycle = 0;
     g_mouse_buttons = g_mouse_packet[0] & 0x07;
+    if (g_mouse_wheel_mode) {
+        int w = g_mouse_packet[3] & 0x0F;
+        if (w >= 8) w -= 16;
+        g_mouse_wheel += w;
+        if (g_mouse_wheel > 60) g_mouse_wheel = 60;
+        if (g_mouse_wheel < -60) g_mouse_wheel = -60;
+    }
     {
         int dx = (int)g_mouse_packet[1] - ((g_mouse_packet[0] << 4) & 0x100);
         int dy = (int)g_mouse_packet[2] - ((g_mouse_packet[0] << 3) & 0x100);
@@ -415,5 +444,6 @@ void kbd_flush(void) {
     keyq_reset();
     g_last_key = KEY_NONE;
     g_last_char = 0;
+    g_mouse_wheel = 0;
     kbd_e0 = 0;
 }

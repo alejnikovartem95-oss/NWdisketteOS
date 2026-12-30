@@ -12,6 +12,7 @@ enum {
 extern int g_mouse_x;
 extern int g_mouse_y;
 extern uint8_t g_mouse_buttons;
+extern int g_mouse_wheel;
 extern int g_mouse_cycle;
 extern int g_prev_mouse_buttons;
 extern int g_last_key;
